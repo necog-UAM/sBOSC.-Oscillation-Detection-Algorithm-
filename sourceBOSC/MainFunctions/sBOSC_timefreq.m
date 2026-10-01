@@ -24,7 +24,7 @@ function [powspctm, thshld, frex, fsample] = sBOSC_timefreq(data, aperiodic, cfg
 %        cfg.frex_window : [scalar] Number of cycles to calculate the
 %                          temporal window width. Default 5;
 %        cfg.apthshld   : [scalar] Percentile of aperiodic power spectrum
-%                          to extract the threshold.
+%                          to extract the threshold. Default 95th.
 %        cfg.resamplefs  : [scalar] (Optional) New sampling frequency.
 %
 % Output Arguments:

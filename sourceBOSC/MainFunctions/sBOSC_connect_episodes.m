@@ -4,37 +4,46 @@ function [connected_episodes, conepisocc] = sBOSC_connect_episodes(cfg, epis)
 %
 % Description:
 % This function iteratively merges previously identified oscillatory episodes 
-% that are contiguous or overlapping. Upon merging, frequency and power are recalculated 
-% using a duration-weighted average.
+% that are contiguous or overlapping. Upon merging, frequency and power are
+% recalculated.
 %
 % Input Arguments:
 % - cfg  : [struct]     Configuration structure with fields:
 %       cfg.frex    : [vector] Frequencies of interest in Hz.
 %       cfg.fsample : [scalar] Sampling rate in Hz.
 %       cfg.time    : [scalar] Total number of time points per trial.
-%       cfg.windowlength : [scalar] Length of the fft window to correct
-%       temporal leak (in cycles). Must be the same used in sBOSC_timefreq.
+%       cfg.frex_window : [scalar] (Optional) Number of cycles used in sBOSC_timefreq
+%                          Used to correct temporal smearing. Default: 3. 
+%       cfg.min_cycles   : [scalar] (Optional) Minimum episode duration in 
+%                          cycles. Episodes shorter than this threshold are discarded. 
+%                          Default: 3.
 % - epis : [cell array] {nTrials, nVox} array of structs containing
 %                       descriptives (freq, dur_sec, dur_cyc, timeps, power) 
 %                       for each original episode.
 %
 % Output Arguments:
 % - connected_episodes : [cell array] {nTrials, nVox} array of structs containing
-%                                     descriptives (freq, dur_sec, dur_cyc, timeps, power) 
-%                                     for the newly merged episodes.
+%                        descriptives (freq, dur_sec, dur_cyc, timeps, power, power_ratio).
+%       .freq        : dominant frequency in Hz
+%       .dur_sec     : duration in seconds
+%       .dur_cyc     : duration in cycles
+%       .timeps      : [vector] active sample indices
+%       .power       : mean power during the episode
+%       .power_ratio : mean power / aperiodic threshold.
+%
 % - conepisocc         : [4D logical] Boolean mask of connected episode occurrences 
-%                                     with dimensions [nTrials x nVox x nFrex x nTp].
+%                        with dimensions [nTrials x nVox x nFrex x nTp].
 
 fsample = cfg.fsample;
-if isfield(cfg, 'windowlength')
-    windowlength = cfg.windowlength;
+if isfield(cfg, 'frex_window')
+    frex_window = cfg.frex_window;
 else
-    windowlength = [];
+    frex_window = 3;
 end
 if isfield(cfg, 'min_cycles')
     min_cycles = cfg.min_cycles;
 else
-    min_cycles = [];
+    min_cycles = 3;
 end
 frex = cfg.frex;
 nFrex = length(cfg.frex);
@@ -142,10 +151,10 @@ for v = 1:nVox
 catepis_connected = catepis_connected([catepis_connected.freq] ~= 100);
 
 % Temporal leak FFT correction
-if ~isempty(windowlength)
+if ~isempty(frex_window)
     for ep = 1:length(catepis_connected)
         f_ep     = catepis_connected(ep).freq;
-        T_trim   = round((windowlength / f_ep * fsample) / 4);
+        T_trim   = round((frex_window / f_ep * fsample) / 4);
         tps      = catepis_connected(ep).timeps;
         tps_trim = tps(tps > tps(1) + T_trim & tps < tps(end) - T_trim);
 

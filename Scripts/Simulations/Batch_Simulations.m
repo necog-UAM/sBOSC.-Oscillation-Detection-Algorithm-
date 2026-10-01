@@ -53,7 +53,7 @@ for vx = 1:length(Nsources) % Sources
                     cfg.apgenerators = apgens(rep,:);
                     cfg.fsample  = 512;
                     cfg.length = 9;
-                    cfg.figures = 'no';
+                    cfg.figures = 'yes';
                     cfg.events = [];
                     % Events
                     cfg.events(1).voxel  = Nsources(vx);

@@ -1,14 +1,14 @@
 function aperiodic_data = sBOSC_aperiodic(data, cfg)
 
 %% sBOSC_aperiodic
-% Estimates the aperiodic component using FOOOF and reconstructs it in the 
+% Estimates the aperiodic component using 'specparam' (FOOOF) and reconstructs it in the 
 % time domain.
 
 % Description:
 % This function estimates the aperiodic (1/f) component of the signal by:
 % 1- Segmenting the data into shorter chunks (continous) or using blocks of trials.
 % 2- Calculating the power spectrum density (PSD) of that segments/trials.
-% 3- Applying FOOOF algorithm to the PSD to obtain the aperiodic component.
+% 3- Applying specparam algorithm to the PSD to obtain the aperiodic component.
 % 4- Reconstructing the aperiodic component in the time domain via IFFT.
 
 % Input Arguments:
@@ -29,6 +29,11 @@ function aperiodic_data = sBOSC_aperiodic(data, cfg)
 %                             overlap between consecutive windows (0 to 1). 
 %                             [Default: 0.5].
 %
+%        cfg.welchwin       : [scalar] (For 'continuous' only). Length in
+%                             seconds of the Welch segments used to estimate
+%                             the spectrum for specparam (capped at half the
+%                             window length). [Default: 2].
+%
 %        cfg.fooof          : [struct] FOOOF user parameters. If not
 %                             specified, Brainstorm defaults are used.
 %                             - .freq_range       : [min max] Range to fit.
@@ -39,7 +44,9 @@ function aperiodic_data = sBOSC_aperiodic(data, cfg)
 %                             - .peak_threshold   : Threshold for detection (std).
 %
 % Output:
-% - aperiodic_data: time domain aperiodic component of the signal.
+% - aperiodic_data : [struct] FieldTrip structure with the aperiodic time-series.
+%                    aperiodic_data.trial{trl} : [nVox x nTime] aperiodic 
+%                    signal reconstructed via IFFT at each voxel.
 
 % -------------------------------------------------------- %
 % 0. Input Handling
@@ -80,6 +87,12 @@ if strcmp(cfg.datatype, 'trials')
     end
 end
 
+% 1.4 Welch segment length (If cfg.datatype = 'continuous')
+if strcmp(cfg.datatype, 'continuous')
+    if ~isfield(cfg, 'welchwin') || isempty(cfg.welchwin)
+        cfg.welchwin = 2;
+    end
+end
 % -------------------------------------------------------- %
 % 2. Data preparation
 % -------------------------------------------------------- %
@@ -268,7 +281,8 @@ function aperiodic_timesignal = aperiodic2time(datainside, fs, cfg)
     if is_continuous 
         data_wch = datainside(:, :, 1)'; 
         
-        welch_win = round(min(2, (nfft/fs) / 2) * fs);
+        welch_win = round(min(cfg.welchwin, (nfft/fs) / 2) * fs);
+        
         if welch_win > nfft; welch_win = nfft; end
         
         % Apply welch
@@ -293,9 +307,26 @@ function aperiodic_timesignal = aperiodic2time(datainside, fs, cfg)
     [~, fg]= process_fooof("FOOOF_matlab", TF, frq(2:end), opts, opts.hasOptimTools);
 
     % Extract peak fit
-    peakfit = [fg.peak_fit]; 
-    peakfit = reshape(peakfit, [length(fg(1).peak_fit), length(fg)])';
+    peakfit_fit = [fg.peak_fit];
+    peakfit_fit = reshape(peakfit_fit, [length(fg(1).peak_fit), length(fg)])';
 
+    % Map the peak fit back to the full frequency axis (1 = no peak outside the fit range)
+    frq_all = frq(2:end);
+    nFit    = size(peakfit_fit, 2);
+    peakfit = ones(size(peakfit_fit, 1), numel(frq_all));
+    if nFit == numel(frq_all)
+        peakfit = peakfit_fit;
+    else
+        in_range = find(frq_all >= opts.freq_range(1) & frq_all <= opts.freq_range(2));
+        if numel(in_range) ~= nFit
+            % Boundary handling may differ in the FOOOF wrapper: align to the closest start frequency
+            [~, i0]  = min(abs(frq_all - opts.freq_range(1)));
+            in_range = i0 : i0 + nFit - 1;
+            warning('sBOSC:PeakFitRange', 'peak_fit aligned by start frequency (%.2f Hz).', frq_all(i0));
+        end
+        peakfit(:, in_range) = peakfit_fit;
+    end
+    
     low_freq_mask = frq(2:end) < 2; % To avoid fooof from finding infraslow <2 Hz peaks that understimate aperiodic
     peakfit(:, low_freq_mask) = 1;
     aperiodic_ratio = 1 ./ peakfit;

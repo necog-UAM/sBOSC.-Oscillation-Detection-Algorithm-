@@ -5,22 +5,33 @@ function [episodes, episocc] = sBOSC_episodes(spatialpks, powspctm, thshld, cfg)
 % Description:
 % This function takes the spatial peaks matrix and groups them into
 % connected components in the time-frequency domain. It performs a spatial 
-% smooth across neighboring voxels, filters out clusters that do not meet the minimum duration threshold 
-% (in cycles) and calculates descriptives (frequency, duration, power) for 
+% smooth across neighboring voxels, and calculates descriptives (frequency, duration, power and power/aperiodic ratio) for 
 % the surviving episodes.
 %
 % Input Arguments:
 % - spatialpks : [4D logical] Spatial peaks [nTrials x nVox x nFrex x nTp].
 % - powspctm   : [4D matrix]  Power spectrum [nTrials x nVox x nFrex x nTp].
-% - thshld     : calculated power threshold
+% - thshld     : [2D matrix] Aperiodic power threshold [nVox x nFreq].
+%            Same matrix returned by sBOSC_timefreq.
+%
 % - cfg        : [struct]     Configuration structure with fields:
-%       cfg.frex       : [vector] Frequencies of interest in Hz.
-%       cfg.fsample    : [scalar] Sampling rate in Hz.
+%       cfg.frex    : [vector] Frequencies of interest in Hz. 
+%                     Must match the frex returned by sBOSC_timefreq.
+%       cfg.fsample : [scalar] Sampling rate in Hz.
 %
 % Output Arguments:
-% - episodes   : [cell array] {nTrials, nVoxIN} array of structs containing
-%                             descriptives (freq, dur_sec, dur_cyc, timeps, power, power ratio) 
-%                             for each episode.
+%
+% - episodes : [cell array] {nTrials, nVoxIN} cell array. Each cell contains a struct array, one element per episode, with:
+%
+%       .freq        : [single] Dominant frequency of the episode (Hz).
+%                      Defined as the frequency bin with the most active 
+%                      timepoints in the TF connected component.
+%       .dur_sec     : [single] Episode duration in seconds.
+%       .dur_cyc     : [single] Episode duration in cycles.
+%       .timeps      : [int32 vector] Sample indices of active timepoints.
+%       .power       : [single] Mean power across all TF points of the episode.
+%       .power_ratio : [single] Mean power divided by the aperiodic threshold 
+%                      Higher values indicate more certain oscillations.
 % - episocc    : [4D logical] Clean boolean mask of valid episode occurrences 
 %                             with dimensions [nTrials x nVoxIN x nFrex x nTp].
 
