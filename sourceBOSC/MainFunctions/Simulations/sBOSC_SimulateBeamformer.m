@@ -90,9 +90,16 @@ for i = 1:Nvox
 end
 clear datasource
 
+% Spatial filters [voxels x channels] and their channel order
+filters = cat(1, inverse.avg.filter{voxel_inside});
+filter_label = datacov.label;
+
 % Downsample signal
 cfg = [];
 cfg.resamplefs = 256;
 [simsignal_source] = ft_resampledata(cfg, simsignal)
+
+simsignal_source.filter      = filters;
+simsignal_source.filterlabel = filter_label;
 
 end
