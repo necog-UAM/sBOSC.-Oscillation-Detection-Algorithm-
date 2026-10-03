@@ -62,8 +62,8 @@ if ~isfield(cfg, 'apgenerators'); apgenerators = 'ROI'; else, apgenerators = cfg
 if ~isfield(cfg, 'figures')  figures = 'no'; else, figures = cfg.figures; end
 
 %% Load a source template (from sBOSC)
-% load ('Z:\HBN_Jorge\HBN_MRI\MRI_SINT\source_template_10mm_GT.mat')            % !!!!!
 load source_template_10mm_3423.mat
+
 voxIN = find(source.inverse.inside);
 nVox = length(voxIN);
 
@@ -153,7 +153,7 @@ end
     end
 
 % Leadfield orientations
-lfvx = zeros(length(source.forward.grad.label),nVox);
+lfvx = zeros(length(source.forward.grid.label),nVox);
 for vx = 1:nVox
     lfvx(:,vx) = source.forward.grid.leadfield{voxIN(vx)}(:,randi(3));
 end
