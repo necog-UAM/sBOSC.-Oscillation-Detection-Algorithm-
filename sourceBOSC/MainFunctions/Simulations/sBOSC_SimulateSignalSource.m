@@ -298,6 +298,16 @@ simsignal.sim.apgenerators = apgenerators;
 simsignal.sim.fsample = fsample;
 simsignal.sim.oscillation = oscillation;
 
+% Ground truth
+simsignal.sim.leadfield   = lfvx;                          % [channels x voxels], orientation used
+apvox = find(any(aperiodic_vol, 2));
+simsignal.sim.apgen_vox   = apvox;                         % aperiodic generator voxels
+simsignal.sim.apgen_sig   = aperiodic_vol(apvox, :);       % their time series (before projection)
+oscvox = find(any(oscillation_source, 2));
+simsignal.sim.osc_vox     = oscvox;                        % oscillatory voxels (source-domain SNR)
+simsignal.sim.osc_sig     = oscillation_source(oscvox, :); % their scaled oscillations
+simsignal.sim.scale       = mean(rms(aperiodicdata, 2), 'omitmissing');   % sensor normalisation
+
 end
 
 %% ========================================================================
