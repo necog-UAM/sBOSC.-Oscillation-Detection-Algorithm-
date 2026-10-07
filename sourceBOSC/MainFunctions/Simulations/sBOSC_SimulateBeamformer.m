@@ -63,6 +63,14 @@ cfg.lcmv.lambda       = '10%';
 cfg.lcmv.reducerank   = 2;
 inverse                = ft_sourceanalysis(cfg, datacov);
 
+% Leadfield of each voxel with the orientation estimated by the beamformer
+vin_bf = find(inverse.inside);
+bf_leadfield = zeros(numel(grid2.label), numel(vin_bf));
+for i = 1:numel(vin_bf)
+    bf_leadfield(:, i) = grid2.leadfield{vin_bf(i)} * inverse.avg.ori{vin_bf(i)}(:);
+end
+bf_label = grid2.label;
+
 load standard_sourcemodel3d10mm % from Fieldtrip
 inverse.avg.ori = {};
 inverse.avg.mom = {};
@@ -101,5 +109,7 @@ cfg.resamplefs = 256;
 
 simsignal_source.filter      = filters;
 simsignal_source.filterlabel = filter_label;
+simsignal_source.bf_leadfield       = bf_leadfield;
+simsignal_source.bf_leadfield_label = bf_label;
 
 end
