@@ -45,21 +45,20 @@ if isfield(cfg, 'min_cycles')
 else
     min_cycles = 3;
 end
-frex = cfg.frex;
 nFrex = length(cfg.frex);
 [nTrials, nVox] = size(epis);
 nTp = cfg.time;
 
-% Initialize
 connected_episodes = cell(size(epis));
 conepisocc = false(nTrials, nVox, nFrex, nTp);
 
 security_dist = ceil(fsample / min(cfg.frex)) + 5;
-offset = double(cfg.time) + security_dist;
+offset  = double(cfg.time) + security_dist;
+maxHalf = 0.5 * fsample / min(cfg.frex);   % largest half-cycle tolerance (samples)
 
 for v = 1:nVox
-    %%  Cat trials
-    cat_epis_v = [];
+    %% Concatenate trials
+    E = [];
     for trl = 1:nTrials
         if isempty(epis{trl, v}); continue; end
         curr_ep = epis{trl, v};
@@ -67,137 +66,102 @@ for v = 1:nVox
             curr_ep(ep).timeps = double(curr_ep(ep).timeps) + ((trl - 1) * offset);
             curr_ep(ep).trl_id = trl;
         end
-        if isempty(cat_epis_v)
-            cat_epis_v = curr_ep;
+        if isempty(E)
+            E = curr_ep;
         else
-            cat_epis_v = [cat_epis_v, curr_ep];
+            E = [E, curr_ep]; %#ok<AGROW>
+        end
+    end
+    if isempty(E); continue; end
+    E = E(~arrayfun(@(e) isempty(e.timeps), E));
+    if isempty(E); continue; end
+
+    %% Sort by onset
+    on = arrayfun(@(e) e.timeps(1), E);
+    [~, ord] = sort(on);
+    E = E(ord);
+
+    %% Merge until no further merge is possible
+    changed = true;
+    while changed
+        changed = false;
+        i = 1;
+        while i < numel(E)
+            merged = false;
+            fi   = double(E(i).freq);
+            endI = E(i).timeps(end) + 0.5 * fsample / fi;        % + 1/2 cycle
+            loI  = round(0.9 * fi, 1);
+            hiI  = round(1.1 * fi, 1);
+            for j = i+1:numel(E)
+                if E(j).timeps(1) - maxHalf > endI, break; end   % sorted: no later episode can overlap
+                fj     = double(E(j).freq);
+                startJ = E(j).timeps(1) - 0.5 * fsample / fj;    % - 1/2 cycle
+                if startJ > endI, continue; end                  % no temporal overlap
+                loJ = round(0.9 * fj, 1);
+                hiJ = round(1.1 * fj, 1);
+                if max(loI, loJ) > min(hiI, hiJ) + 1e-6, continue; end   % no frequency overlap
+
+                % Merge j into i
+                nI = numel(E(i).timeps);
+                nJ = numel(E(j).timeps);
+                wI = nI / (nI + nJ);
+                wJ = nJ / (nI + nJ);
+                E(i).freq        = wI * fi + wJ * fj;
+                E(i).power       = wI * double(E(i).power)       + wJ * double(E(j).power);
+                E(i).power_ratio = wI * double(E(i).power_ratio) + wJ * double(E(j).power_ratio);
+                E(i).timeps      = min(E(i).timeps(1), E(j).timeps(1)) : max(E(i).timeps(end), E(j).timeps(end));
+                E(i).dur_sec     = numel(E(i).timeps) / fsample;
+                E(i).dur_cyc     = E(i).freq * E(i).dur_sec;
+                E(j) = [];
+                merged  = true;
+                changed = true;
+                break
+            end
+            if ~merged
+                i = i + 1;                                       % otherwise re-check the merged episode
+            end
         end
     end
 
-    if isempty(cat_epis_v); continue; end
-
-    listepis = [1:length(cat_epis_v)];   % original episodes, 1st iteration
-    checkepis = [];
-    catepis_connected = cat_epis_v(1);
-    Nit = 0;             % number of iterations
-    while ~isempty(listepis)
-        if Nit > 0
-            listepis = checkepis;
-            checkepis = [];
-            cat_epis_v = catepis_connected;
-            catepis_connected(1) = cat_epis_v(1);
-        end
-
-        ep1 = 1;
-        ctep = 1;
-        while ep1 <= length(listepis)
-            cat_epis_v(ep1).timeps = single(cat_epis_v(ep1).timeps);
-            t0 = cat_epis_v(ep1).timeps(1);
-            cycntps = 1/cat_epis_v(ep1).freq*fsample;  % number of time points corresponding to 1 cycle
-            tf = round(cat_epis_v(ep1).timeps(end) + 1/2*cycntps);     % + 1/2 missing cycle
-            tep1 = [t0:tf];
-            if ep1+1 <= length(cat_epis_v) && cat_epis_v(ep1).freq ~= 100
-                for ep2 = ep1+1:length(cat_epis_v)
-                    cat_epis_v(ep2).timeps = single(cat_epis_v(ep2).timeps);
-                    t0 = round(cat_epis_v(ep2).timeps(1) - 1/2*cycntps);   % - 1/2 missing cycle
-                    cycntps = 1/cat_epis_v(ep2).freq*fsample;   % number of time points corresponding to 1 cycle
-                    tf = cat_epis_v(ep2).timeps(end);
-                    tep2 = [t0:tf];
-                    if isempty(intersect(tep1,tep2))
-                        ct = 1;
-                        break;
-                    elseif ~isempty(intersect(tep1,tep2))
-                        f10 = (cat_epis_v(ep1).freq-0.1*cat_epis_v(ep1).freq);
-                        f1f = (cat_epis_v(ep1).freq+0.1*cat_epis_v(ep1).freq);
-                        f1 = [round(f10,1):0.1:round(f1f,1)];
-                        f20 = (cat_epis_v(ep2).freq-0.1*cat_epis_v(ep2).freq);
-                        f2f = (cat_epis_v(ep2).freq+0.1*cat_epis_v(ep2).freq);
-                        f2 = [round(f20,1):0.1:round(f2f,1)];
-                        if isempty(intersect(f1,f2))
-                            ct = 1;
-                        elseif ~isempty(intersect(f1,f2))
-                            catepis_connected(ctep).freq = (cat_epis_v(ep1).freq*length(cat_epis_v(ep1).timeps) + cat_epis_v(ep2).freq*length(cat_epis_v(ep2).timeps)) ./ (length(cat_epis_v(ep1).timeps) + length(cat_epis_v(ep2).timeps));
-                            catepis_connected(ctep).timeps = cat_epis_v(ep1).timeps(1) : cat_epis_v(ep2).timeps(end);
-                            catepis_connected(ctep).dur_sec = length(catepis_connected(ctep).timeps)./fsample;
-                            catepis_connected(ctep).dur_cyc = catepis_connected(ctep).freq .* catepis_connected(ctep).dur_sec;
-                            catepis_connected(ctep).power = (cat_epis_v(ep1).power*length(cat_epis_v(ep1).timeps) + cat_epis_v(ep2).power*length(cat_epis_v(ep2).timeps)) ./ (length(cat_epis_v(ep1).timeps) + length(cat_epis_v(ep2).timeps));
-                            catepis_connected(ctep).power_ratio = (cat_epis_v(ep1).power_ratio*length(cat_epis_v(ep1).timeps) + cat_epis_v(ep2).power_ratio*length(cat_epis_v(ep2).timeps)) ./ (length(cat_epis_v(ep1).timeps) + length(cat_epis_v(ep2).timeps)); 
-                            catepis_connected(ctep).trl_id = cat_epis_v(ep1).trl_id;
-                            if ep1 == 1 && (length(listepis)==1)   % only 1st episode is a candidate
-                                catepis_connected(ep2)= [] ;
-                            end
-                            ct = 0;
-                            break;
-                        end
-                    end
-                end
+    %% Temporal leak FFT correction (unchanged)
+    if ~isempty(frex_window)
+        keep = true(1, numel(E));
+        for ep = 1:numel(E)
+            f_ep     = double(E(ep).freq);
+            T_trim   = round((frex_window / f_ep * fsample) / 4);
+            tps      = E(ep).timeps;
+            tps_trim = tps(tps > tps(1) + T_trim & tps < tps(end) - T_trim);
+            if isempty(tps_trim)
+                keep(ep) = false;
             else
-                ct=1;
-            end
-            if ct==0
-                checkepis = [checkepis ep1];   % new episodes might have new connections; run the algorithm again
-                ctep = ctep + 1;
-                ep1 = ep1+1;
-                cat_epis_v(ep2).freq = 100;   % mark episodes that have already been connected
-            elseif ct==1
-                catepis_connected(ctep) = cat_epis_v(ep1);
-                ctep = ctep + 1;
-                ep1 = ep1+1;
+                E(ep).timeps  = tps_trim;
+                E(ep).dur_sec = length(tps_trim) / fsample;
+                E(ep).dur_cyc = f_ep * E(ep).dur_sec;
             end
         end
-        Nit = Nit+1;
+        E = E(keep);
     end
 
-catepis_connected = catepis_connected([catepis_connected.freq] ~= 100);
-
-% Temporal leak FFT correction
-if ~isempty(frex_window)
-    for ep = 1:length(catepis_connected)
-        f_ep     = catepis_connected(ep).freq;
-        T_trim   = round((frex_window / f_ep * fsample) / 4);
-        tps      = catepis_connected(ep).timeps;
-        tps_trim = tps(tps > tps(1) + T_trim & tps < tps(end) - T_trim);
-
-        if isempty(tps_trim)
-            catepis_connected(ep).freq = 100;
-        else
-            catepis_connected(ep).timeps  = tps_trim;
-            catepis_connected(ep).dur_sec = length(tps_trim) / fsample;
-            catepis_connected(ep).dur_cyc = f_ep * catepis_connected(ep).dur_sec;
-        end
+    %% Minimum duration filter (unchanged)
+    if ~isempty(min_cycles) && ~isempty(E)
+        E = E([E.dur_cyc] >= min_cycles);
     end
-    catepis_connected = catepis_connected([catepis_connected.freq] ~= 100);
-end
 
-% Minimum duration filter 
-if ~isempty(min_cycles)
-    catepis_connected = catepis_connected([catepis_connected.dur_cyc] >= min_cycles);
-end
-
-    %% Recover trials
-    for ep = 1:length(catepis_connected)
-        trl = catepis_connected(ep).trl_id;
-
-        % Substract the offset previously added
-        catepis_connected(ep).timeps = catepis_connected(ep).timeps - ((trl - 1) * offset);
-
-        % Recover trial time
-        valid_t = catepis_connected(ep).timeps >= 1 & catepis_connected(ep).timeps <= cfg.time;
-        catepis_connected(ep).timeps = catepis_connected(ep).timeps(valid_t);
-        
-        if isempty(catepis_connected(ep).timeps)
+    %% Recover trials (unchanged)
+    for ep = 1:numel(E)
+        trl = E(ep).trl_id;
+        E(ep).timeps = E(ep).timeps - ((trl - 1) * offset);
+        valid_t = E(ep).timeps >= 1 & E(ep).timeps <= cfg.time;
+        E(ep).timeps = E(ep).timeps(valid_t);
+        if isempty(E(ep).timeps)
             continue;
         end
-
-        temptrl = rmfield(catepis_connected(ep), 'trl_id');
-
+        temptrl = rmfield(E(ep), 'trl_id');
         if isempty(connected_episodes{trl, v})
             connected_episodes{trl, v} = temptrl;
         else
             connected_episodes{trl, v}(end+1) = temptrl;
         end
-
-        % Build conepisocc matrix
         [~, f_idx] = min(abs(cfg.frex - temptrl.freq));
         conepisocc(trl, v, f_idx, temptrl.timeps) = true;
     end
