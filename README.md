@@ -75,23 +75,22 @@ While the simulated oscillations can be observed at individual MEG sensors, sBOS
                     simsignal_source = sBOSC_SimulateBeamformer(simsignal);
 ```
 
-The reconstructed source activity of the selected voxel is displayed below. Because the signal\-to\-noise ratio (SNR) was set to 1 at the source level, the simulated oscillations can be easily identified by eye.
+The reconstructed source activity of the selected voxel is displayed below. The signal\-to\-noise ratio (SNR) was set to 1 at the source level, that is, the reconstructed oscillation has the same RMS as the reconstructed background of that voxel, so the simulated oscillations can be easily identified by eye.
 
 
 ![image_1.png](README_media/image_1.png)
 
 
-Next, we isolate the aperiodic (1/f) background activity using the specparam algorithm. Rather than processing the entire recording at once, the signal is segmented into shorter overlapping temporal windows (here, 3 seconds). For trial\-based data, these segments can be single trials or blocks of trials. Within each window, sBOSC extracts the aperiodic power spectrum and reconstructs it back into the time domain via the inverse Fast Fourier Transform (IFFT). This dynamic approach yields a continuous aperiodic time\-series that captures temporal shifts in the signal's background.
+Next, we isolate the aperiodic (1/f) background activity. sBOSC computes the power spectrum of the whole recording and fits the specparam algorithm (formerly FOOOF) to identify the oscillatory peaks. The aperiodic spectrum is the power spectrum with those peaks removed. It is then reconstructed back into the time domain via the inverse Fast Fourier Transform (IFFT) with random phases, which yields a continuous aperiodic time\-series free of oscillatory components. For trial\-based data, the spectrum is averaged across trials and each trial is reconstructed separately.
 
 ```matlab
                 % Step 3: Aperiodic
                     cfg = [];
                     cfg.datatype   = 'continuous'; 
-                    cfg.windowlength = 3;
                     sim_aperiodic = sBOSC_aperiodic(simsignal_source, cfg);
 ```
 
-For each overlapping segment, the specparam algorithm identifies spectral peaks, which are then removed from the power spectrum. Note the 4 and 12 hz peaks.
+The specparam algorithm identifies the spectral peaks, which are then removed from the power spectrum. Note the 4 and 12 Hz peaks.
 
 
 
@@ -125,6 +124,7 @@ This isolated aperiodic time signal is essential for establishing a robust power
                 % Step 4: Powspctm and threshold
                     cfg = [];
                     cfg.frex = exp(0.6:0.1:3.7);
+                    cfg.frex_window = 3;
                     cfg.apthshld = 95;
                     [powspctm, thshld, frex, fsample] = sBOSC_timefreq(simsignal_source, sim_aperiodic, cfg);
 
@@ -140,8 +140,7 @@ Because true oscillations must manifest as spectral peaks above the 1/f, the too
 
 ```matlab
                 % Step 5: Spatial peaks
-                    cfg = [];
-                    [spatialpks, localpks] = sBOSC_spatialpeaks(powspctm, thshld, cfg);
+                    [spatialpks, localpks] = sBOSC_spatialpeaks(powspctm, thshld);
 
 ```
 
@@ -158,8 +157,7 @@ To compensate for this uncertainty, sBOSC applies a spatial smoothing across vox
                     cfg = [];
                     cfg.frex = frex;
                     cfg.fsample = fsample;
-                    cfg.min_cycles = 3;
-                    [episodes, episocc] = sBOSC_episodes(spatialpks, powspctm, cfg);
+                    [episodes, episocc] = sBOSC_episodes(spatialpks, powspctm, thshld, cfg);
 
 ```
 
@@ -169,7 +167,7 @@ We have recovered our simulated episodes at the simulated source!
 ![image_10.png](README_media/image_10.png)
 
 
-This last step connects adjacent episodes to account for transient disconnections caused by noise or threshold fluctuations. By evaluating spectral and temporal proximity of detected episodes, sBOSC\_connect\_episodes merges fragmented segments into a single, cohesive oscillatory event.
+This last step connects adjacent episodes to account for transient disconnections caused by noise or threshold fluctuations. By evaluating spectral and temporal proximity of detected episodes, sBOSC\_connect\_episodes merges fragmented segments into a single, cohesive oscillatory event. The temporal smearing of the time-frequency window is then corrected, and episodes shorter than 3 cycles (`cfg.min_cycles`) are discarded. Each episode stores its height above the threshold (`peak_ratio`), which can be used afterwards to keep the most certain episodes.
 
 ```matlab
                 % Step 7: Connect episodes
@@ -177,7 +175,24 @@ This last step connects adjacent episodes to account for transient disconnection
                     cfg.fsample = fsample;
                     cfg.frex = frex;
                     cfg.time = size(spatialpks,4);
+                    cfg.frex_window = 3;
                     [conepis, conepisocc] = sBOSC_connect_episodes(cfg, episodes);
+```
+
+Even a background without oscillations produces some episodes above the threshold. To know how many of the detected episodes can be trusted, sBOSC\_fdr generates a control signal: a random\-phase aperiodic background with the same spectrum as the data and no oscillations, so every episode found in it is false. The control is analysed exactly like the data, with the same threshold. Comparing, for each height (`peak_ratio`), how many episodes exceed it in the control and in the data gives the estimated proportion of false episodes (false discovery rate, FDR). Each episode gets this value in the field `fdr`, and the function returns the lowest height whose FDR does not exceed `cfg.fdr`. The values of `cfg.frex`, `cfg.frex_window` and `cfg.resamplefs` must be those used in sBOSC\_timefreq. The control covers only the background: an episode produced by the leakage of a real oscillation into other voxels is not counted as false.
+
+```matlab
+                % Step 8: Proportion of false episodes
+                    cfg = [];
+                    cfg.frex = exp(0.6:0.1:3.7);   % same as in Step 4
+                    cfg.frex_window = 3;           % same as in Step 4
+                    cfg.fdr = 0.05;
+                    cfg.control_length = 'all';    % or a duration in seconds, faster
+                    [conepis, cut] = sBOSC_fdr(cfg, conepis, simsignal_source, sim_aperiodic, thshld);
+
+                    % Keep the reliable episodes of voxel v
+                    epis = conepis{1, v};
+                    epis = epis([epis.fdr] <= 0.05);
 ```
 # **Reference**
 

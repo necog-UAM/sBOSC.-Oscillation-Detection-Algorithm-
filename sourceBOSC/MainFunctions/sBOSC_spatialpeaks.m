@@ -43,31 +43,37 @@ ind_voxels = sub2ind(dim, xx, yy, zz);
 % 3D coordinates
 [vx_all, vy_all, vz_all] = ind2sub(dim, ind_voxels);
 
+% Nearest voxel of every point of the 3D grid (computed once; min keeps the first one on ties)
+[gx, gy, gz] = ind2sub(dim, (1:prod(dim))');
+[~, nearest_of] = min((gx - vx_all).^2 + (gy - vy_all).^2 + (gz - vz_all).^2, [], 2);
+
 % initialize
 spatialpks = false(nTrials, nVox, nFrex, nTp);
 localpks = false(nTrials, nVox, nFrex, nTp);
 thshld_3d = reshape(thshld, [nVox, nFrex, 1]);
+chunk = 500;   % time points processed at once (only limits memory; results do not depend on it)
 
 %% Trial loop
 for trl = 1:nTrials
     pow_trl     = reshape(powspctm(trl, :, :, :), [nVox, nFrex, nTp]);
-    mask_ap_ths = pow_trl >= thshld_3d;
 
-    %% Find local peaks & Apply Aperiodic Threshold
-    for vidx = 1:length(valid_vox)
-        v = valid_vox(vidx);
-        pow_v = reshape(pow_trl(v, :, :), [nFrex, nTp]);
-        % Local peaks
-        [~, ~, locmx] = findlocalmax(pow_v, 1, []);
-        
-        % Aperiodic threshold
-        mask_ap_v = reshape(mask_ap_ths(v, :, :), [nFrex, nTp]);
-        localpks(trl,v,:,:) = locmx & mask_ap_v;
+    %% Find local peaks in frequency & Apply Aperiodic Threshold
+    % Valid voxels and time points as columns of a [nFrex x (voxels*time)] matrix
+    lp = false(nVox, nFrex, nTp);
+    for t1 = 1:chunk:nTp
+        tt = t1:min(t1 + chunk - 1, nTp);
+        d  = reshape(permute(pow_trl(valid_vox, :, tt), [2 1 3]), nFrex, []);
+        [~, ~, locmx] = findlocalmax(d, 1, [], 'locmx');
+        lp(valid_vox, :, tt) = permute(reshape(locmx, [nFrex, numel(valid_vox), numel(tt)]), [2 1 3]);
     end
+    clear d locmx
+    lp = lp & (pow_trl >= thshld_3d);
+    localpks(trl, :, :, :) = reshape(lp, [1, nVox, nFrex, nTp]);
 
     %% Select only tf points with spatial maxima
+    sp = false(nVox, nFrex, nTp);
     for f0 = 1:nFrex
-        anypeak = reshape(localpks(trl, :, f0, :), [nVox, nTp]);
+        anypeak = reshape(lp(:, f0, :), [nVox, nTp]);
         if ~any(anypeak(:)), continue; end
         t_filt = find(any(anypeak, 1));
         pow_f0 = reshape(pow_trl(:, f0, t_filt), [nVox, length(t_filt)]);
@@ -76,24 +82,17 @@ for trl = 1:nTrials
         pow_f0_mask = pow_f0 .* anypeak(:, t_filt);
         dinterp       = pow_f0_mask' * source.dtempl;
 
-        % Time loop
-        for idx = 1:length(t_filt)
-            t0    = t_filt(idx);
-            vol3d = reshape(dinterp(idx, :), [dim(1), dim(2), dim(3)]);
-            [~, ~, locmx] = findlocalmax(vol3d, 3, []);
-
-            max_positions   = find(locmx);
-            spatial_pks_vox = false(nVox, 1);
-            for m = 1:length(max_positions)
-                [mx, my, mz] = ind2sub(dim, max_positions(m));
-                dists = (vx_all-mx).^2 + (vy_all-my).^2 + (vz_all-mz).^2;
-                [~, nearest] = min(dists);
-                if anypeak(nearest, t0)
-                    spatial_pks_vox(nearest) = true;
-                end
-            end
-            spatialpks(trl, :, f0, t0) = (spatial_pks_vox(:) & anypeak(:, t0))';
+        % 3D local maxima of each time point, assigned to the nearest voxel
+        for i1 = 1:chunk:numel(t_filt)
+            ii    = i1:min(i1 + chunk - 1, numel(t_filt));
+            [~, ~, locmx] = findlocalmax(reshape(dinterp(ii, :)', [dim, numel(ii)]), 3, [], 'locmx');   % several volumes at once
+            [p, k] = find(reshape(locmx, prod(dim), []));
+            v  = reshape(nearest_of(p), [], 1);
+            t0 = reshape(t_filt(ii(k)), [], 1);
+            ok = anypeak(sub2ind([nVox, nTp], v, t0));
+            sp(sub2ind([nVox, nFrex, nTp], v(ok), repmat(f0, nnz(ok), 1), t0(ok))) = true;
         end
     end
+    spatialpks(trl, :, :, :) = reshape(sp, [1, nVox, nFrex, nTp]);
 end
 end

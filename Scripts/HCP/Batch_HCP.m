@@ -8,34 +8,21 @@ addpath(genpath(p.sBOSC))
 addpath('Z:\Toolbox\fieldtrip-20230118')  % Fieldtrip path
 ft_defaults
 
-% OMEGA data path
+% HCP data path
 p.data = 'Z:\HCP\data\'; % data results
 p.raw = 'Z:\HCP\raw_preproc\'; % preprocessed data      
 p.scripts = 'Z:\OMEGA\Enrique\OMEGA-Repo\Scripts\HCP';
 
 cd (p.data)
 temp = ls;
-subs = deblank(temp(3:end,:));                      % all but  .  and  ..  
+subs = deblank(temp(3:end,:));  
 tasks    = {'Motort'};
 sessions = [10 11];
-Ncondit  = 3;
 
 Nsub = size(subs,1);
-substsk = {};
-task = tasks{1};
-ct = 1;
-for s = 1: Nsub
-    sub = deblank(subs(s,:));
-    cd([p.raw sub '\MEG'])
-    if exist(tasks{1})==7
-        substsk{1}{ct} = sub;
-        if s==58 
-            ct = ct;             % to remove subject 36 in Motort (only 30 trials in one of the conditions)
-        else
-            ct = ct+1;
-        end
-    end
-end
+
+% Excluded subjects: subject 58 of the data folder (only 30 trials in one of the Motort conditions)
+excluded = {deblank(subs(58,:))};
 
 % Motort
 condit_label{1} = 'LeftHand';
@@ -51,6 +38,7 @@ condit_label{2} = 'RightHand';
 % and check result (if coregistration is not accurate, repeat procedure)
 for s = 1:Nsub
     sub = deblank(subs(s,:));
+    if ismember(sub, excluded), continue; end
     sprintf(['\n Processing Sub:' sub '..\n'])
     task = [tasks{1} '11'];
     cd([p.raw sub '\MEG'])
@@ -144,6 +132,7 @@ end
 for s = 1:Nsub
     for cond = 1:length(condit_label)
         sub = deblank(subs(s,:));
+        if ismember(sub, excluded), continue; end
         task = [tasks{1} '11'];
         cd([p.data '\' sub])
         if exist(task)==7
@@ -152,156 +141,190 @@ for s = 1:Nsub
            
                 cfg = [];
                 cfg.datatype   = 'trials';
-            evalc('aperiodic = sBOSC_Aperiodic(datasource, cfg)');
+            evalc('aperiodic = sBOSC_aperiodic(datasource, cfg)');
 
             % Save
-            save([p.data sub  '\' task '\aperiodic_' condit_label{cond} '.mat'], aperiodic)
+            save([p.data sub  '\' task '\aperiodic_' condit_label{cond} '.mat'], 'aperiodic')
         end
     end
 end
 
 %% ----------- 4. Power-spectrum and power threshold ---------------- %
-for s = 1:Nsub 
-    sprintf(['\n Processing Sub:' subs{s} '..\n'])
-    load([p.data sub '\'  task '\datasource_' condit_label{cond} '.mat'])
-    load([p.data sub  '\' task '\aperiodic_' condit_label{cond} '.mat'])
-    
-        cfg = [];
-        cfg.frex = exp(0.6:0.1:3.7);
-        cfg.apthshld = 95;
-    evalc('[powspctm, thshld, frex, fsample] = sBOSC_timefreq(datasource, aperiodic, cfg)');
+for s = 1:Nsub
+    for cond = 1:length(condit_label)
+        sub = deblank(subs(s,:));
+        if ismember(sub, excluded), continue; end
+        task = [tasks{1} '11'];
+        cd([p.data '\' sub])
+        if exist(task)==7
+            sprintf(['\n Processing Sub: ' num2str(s) '/' num2str(Nsub) '..\n'])
+            load([p.data sub '\'  task '\datasource_' condit_label{cond} '.mat'])
+            load([p.data sub  '\' task '\aperiodic_' condit_label{cond} '.mat'])
+
+                cfg = [];
+                cfg.frex = exp(0.6:0.1:3.7);
+                cfg.frex_window = 3;
+                cfg.apthshld = 95;
+                cfg.resamplefs = 128;
+            evalc('[powspctm, thshld, frex, fsample] = sBOSC_timefreq(datasource, aperiodic, cfg)');
 
 %% ----------- 5. Compute local and spatial peaks ---------------- %
-        cfg = [];
-    evalc('[spatialpks, localpks] = sBOSC_spatialpeaks(powspctm, thshld, cfg)');
+            evalc('[spatialpks, localpks] = sBOSC_spatialpeaks(powspctm, thshld)');
 
 %% ----------- 6. Construct episodes ---------------- %
-        cfg = [];
-        cfg.frex = frex;
-        cfg.fsample = fsample;
-        cfg.min_cycles = 1;
-    evalc('[episodes, episocc] = sBOSC_episodes(spatialpks, powspctm, cfg)');
+                cfg = [];
+                cfg.frex = frex;
+                cfg.fsample = fsample;
+            evalc('[episodes, episocc] = sBOSC_episodes(spatialpks, powspctm, thshld, cfg)');
 
 %% ----------- 7. Connect episodes ---------------- %
+                cfg = [];
+                cfg.fsample = fsample;
+                cfg.frex = frex;
+                cfg.time = size(spatialpks,4);
+                cfg.frex_window = 3;
+                cfg.min_cycles = 1;     % episodes of 1 cycle or more are saved; the Evaluate section keeps dur_cyc >= 3
+            evalc('[conepis, conepisocc] = sBOSC_connect_episodes(cfg, episodes)');
+            clear powspctm spatialpks localpks episodes episocc conepisocc   % memory for the control
 
-        cfg = [];
-        cfg.fsample = fsample;
-        cfg.frex = frex;
-        cfg.time = size(spatialpks,4);
-    evalc('[conepis, conepisocc] = sBOSC_connect_episodes(cfg, episodes)');
+%% ----------- 8. Proportion of false episodes (FDR) ---------------- %
+                cfg = [];
+                cfg.frex = exp(0.6:0.1:3.7);        % same as in section 4
+                cfg.frex_window = 3;
+                cfg.resamplefs = 128;
+                cfg.fdr = 0.05;
+                cfg.control_length = 'all';
+            rng(s * 10 + cond)                      % reproducible control
+            evalc('[conepis, cut] = sBOSC_fdr(cfg, conepis, datasource, aperiodic, thshld)');
+            save(fullfile(p.data, sub, task, ['fdr_cut_' condit_label{cond} '.mat']), 'cut');
 
+            % Save one file per voxel (read in the Evaluate section). Each episode has .fdr
+            epis_path = fullfile(p.data, sub, task, 'conepis', condit_label{cond});
+            mkdir(epis_path)
+            for v = 1:size(conepis,2)
+                epis = conepis(:,v);
+                save(fullfile(epis_path, ['epis_v' num2str(v) '.mat']), 'epis');
+            end
+        end
+    end
 end
 
 %% Evaluate
 frex = exp(0.6:0.1:3.7); % 1.8 Hz to 40 Hz
 nFrex = length(frex);
 
-load(['Z:\HCP\data\140117\Motort11/datasource_RightHand.mat'])
-nTp = ceil(length(datasource.time{1})/2);
+load(fullfile(p.data, '140117', 'Motort11', 'datasource_RightHand.mat'))
 time = downsample(datasource.time{1}, 2);
 t0 =   dsearchn(time',0);
 
-nVox = 1925; 
+nVox = 1925;
 
-% Initialize
-trial_durcyc_pre  = cell(Nsub, 1);
-trial_pow_pre     = cell(Nsub, 1);
-trial_durcyc_post = cell(Nsub, 1);
-trial_pow_post    = cell(Nsub, 1);
-trials_per_sub    = zeros(Nsub, 1);
+for cond = 1:length(condit_label)
 
-it = 0;
-%% Loop
-for s = 1:Nsub
-    s
-    sub = deblank(subs(s,:));
-    task = [tasks{1} '11'];
-    sub_task_path = fullfile(p.data, sub, task);
-    
-    if exist(sub_task_path, 'dir') == 7
-        it = it + 1;
-        epis_path = fullfile(sub_task_path, 'conepis', 'RightHand');
-        
-        % Load one vox to check epis size
-        load(fullfile(epis_path, 'epis_v1.mat'), 'epis');
-        nTrials = length(epis);
-        
-        % Store number of trials
-        trials_per_sub(it) = nTrials; 
-        
-        % Initialize
-        sub_trial_durcyc_pre  = zeros(nTrials, nVox, nFrex, 'single');
-        sub_trial_pow_pre     = zeros(nTrials, nVox, nFrex, 'single');
-        sub_trial_count_pre   = zeros(nTrials, nVox, nFrex, 'single');
-        
-        sub_trial_durcyc_post = zeros(nTrials, nVox, nFrex, 'single');
-        sub_trial_pow_post    = zeros(nTrials, nVox, nFrex, 'single');
-        sub_trial_count_post  = zeros(nTrials, nVox, nFrex, 'single');
+    % Initialize
+    trial_durcyc_pre  = cell(Nsub, 1);
+    trial_pow_pre     = cell(Nsub, 1);
+    trial_durcyc_post = cell(Nsub, 1);
+    trial_pow_post    = cell(Nsub, 1);
+    trials_per_sub    = zeros(Nsub, 1);
 
-        subepis = cell(nTrials, nVox);
-        for v = 1:nVox
-            load(fullfile(epis_path, ['epis_v' num2str(v) '.mat']), 'epis');
-            subepis(:,v) = epis;
-        end
-        
-        for trl = 1:nTrials
+    it = 0;
+    %% Loop
+    for s = 1:Nsub
+        s
+        sub = deblank(subs(s,:));
+        if ismember(sub, excluded), continue; end
+        task = [tasks{1} '11'];
+        sub_task_path = fullfile(p.data, sub, task);
+
+        if exist(sub_task_path, 'dir') == 7
+            it = it + 1;
+            epis_path = fullfile(sub_task_path, 'conepis', condit_label{cond});
+
+            % Load one vox to check epis size
+            load(fullfile(epis_path, 'epis_v1.mat'), 'epis');
+            nTrials = length(epis);
+
+            % Store number of trials
+            trials_per_sub(it) = nTrials;
+
+            % Initialize
+            sub_trial_durcyc_pre  = zeros(nTrials, nVox, nFrex, 'single');
+            sub_trial_pow_pre     = zeros(nTrials, nVox, nFrex, 'single');
+            sub_trial_count_pre   = zeros(nTrials, nVox, nFrex, 'single');
+
+            sub_trial_durcyc_post = zeros(nTrials, nVox, nFrex, 'single');
+            sub_trial_pow_post    = zeros(nTrials, nVox, nFrex, 'single');
+            sub_trial_count_post  = zeros(nTrials, nVox, nFrex, 'single');
+
+            subepis = cell(nTrials, nVox);
             for v = 1:nVox
-                tempepis = subepis{trl,v};
-                for ep = 1:length(tempepis)
-                    
-                    % PRE
-                    if tempepis(ep).timeps(1) < t0 
-                        ftemp = dsearchn(frex', tempepis(ep).freq);
-                                       
-                        sub_trial_durcyc_pre(trl,v,ftemp) = sub_trial_durcyc_pre(trl,v,ftemp) + tempepis(ep).dur_cyc;
-                        sub_trial_pow_pre(trl,v,ftemp)    = sub_trial_pow_pre(trl,v,ftemp) + tempepis(ep).power;
-                        sub_trial_count_pre(trl,v,ftemp)  = sub_trial_count_pre(trl,v,ftemp) + 1;
-                  
-                    % POST
-                    elseif tempepis(ep).timeps(1) > t0 
-                        ftemp2 = dsearchn(frex', tempepis(ep).freq);
-                        
-                        sub_trial_durcyc_post(trl,v,ftemp2) = sub_trial_durcyc_post(trl,v,ftemp2) + tempepis(ep).dur_cyc;
-                        sub_trial_pow_post(trl,v,ftemp2)    = sub_trial_pow_post(trl,v,ftemp2) + tempepis(ep).power;
-                        sub_trial_count_post(trl,v,ftemp2)  = sub_trial_count_post(trl,v,ftemp2) + 1;
+                load(fullfile(epis_path, ['epis_v' num2str(v) '.mat']), 'epis');
+                for trl = 1:numel(epis)     % episodes are saved from 1 cycle: keep 3 cycles or more
+                    if ~isempty(epis{trl}), epis{trl} = epis{trl}([epis{trl}.dur_cyc] >= 3); end
+                end
+                subepis(:,v) = epis;
+            end
+
+            for trl = 1:nTrials
+                for v = 1:nVox
+                    tempepis = subepis{trl,v};
+                    for ep = 1:length(tempepis)
+
+                        % PRE
+                        if tempepis(ep).timeps(1) < t0
+                            ftemp = dsearchn(frex', tempepis(ep).freq);
+
+                            sub_trial_durcyc_pre(trl,v,ftemp) = sub_trial_durcyc_pre(trl,v,ftemp) + tempepis(ep).dur_cyc;
+                            sub_trial_pow_pre(trl,v,ftemp)    = sub_trial_pow_pre(trl,v,ftemp) + tempepis(ep).power;
+                            sub_trial_count_pre(trl,v,ftemp)  = sub_trial_count_pre(trl,v,ftemp) + 1;
+
+                        % POST
+                        elseif tempepis(ep).timeps(1) > t0
+                            ftemp2 = dsearchn(frex', tempepis(ep).freq);
+
+                            sub_trial_durcyc_post(trl,v,ftemp2) = sub_trial_durcyc_post(trl,v,ftemp2) + tempepis(ep).dur_cyc;
+                            sub_trial_pow_post(trl,v,ftemp2)    = sub_trial_pow_post(trl,v,ftemp2) + tempepis(ep).power;
+                            sub_trial_count_post(trl,v,ftemp2)  = sub_trial_count_post(trl,v,ftemp2) + 1;
+                        end
                     end
                 end
             end
+            % Normalization by number of trials (change 0 to 1)
+            count_pre  = max(sub_trial_count_pre, 1);
+            count_post = max(sub_trial_count_post, 1);
+
+            % Mean power by trial
+            mean_trial_pow_pre  = sub_trial_pow_pre  ./ count_pre;
+            mean_trial_pow_post = sub_trial_pow_post ./ count_post;
+
+            trial_durcyc_pre{it}  = sub_trial_durcyc_pre;
+            trial_pow_pre{it}     = mean_trial_pow_pre;
+
+            trial_durcyc_post{it} = sub_trial_durcyc_post;
+            trial_pow_post{it}    = mean_trial_pow_post;
+
         end
-        % Normalization by number of trials (change 0 to 1)
-        count_pre  = max(sub_trial_count_pre, 1); 
-        count_post = max(sub_trial_count_post, 1);
-        
-        % Mean power by trial
-        mean_trial_pow_pre  = sub_trial_pow_pre  ./ count_pre;
-        mean_trial_pow_post = sub_trial_pow_post ./ count_post;
-
-        trial_durcyc_pre{it}  = sub_trial_durcyc_pre;
-        trial_pow_pre{it}     = mean_trial_pow_pre;
-        
-        trial_durcyc_post{it} = sub_trial_durcyc_post;
-        trial_pow_post{it}    = mean_trial_pow_post;
-
     end
+
+    % Clear
+    trial_durcyc_pre  = trial_durcyc_pre(1:it);
+    trial_pow_pre     = trial_pow_pre(1:it);
+    trial_durcyc_post = trial_durcyc_post(1:it);
+    trial_pow_post    = trial_pow_post(1:it);
+    trials_per_sub    = trials_per_sub(1:it);
+
+    % Save
+    save(fullfile(p.data, ['allsubs_pow-dur_epis_' condit_label{cond} '.mat']), 'trial_durcyc_pre', 'trial_pow_pre', 'trial_durcyc_post', 'trial_pow_post', '-v7.3')
 end
-% Save
-
-% Clear
-trial_durcyc_pre  = trial_durcyc_pre(1:it);
-trial_pow_pre     = trial_pow_pre(1:it);
-trial_durcyc_post = trial_durcyc_post(1:it);
-trial_pow_post    = trial_pow_post(1:it);
-trials_per_sub    = trials_per_sub(1:it);
-
-save('allsubs_pow-dur_epis_RightHand.mat', 'trial_durcyc_pre', 'trial_pow_pre', 'trial_durcyc_post', 'trial_pow_post', '-v7.3')
 %%
 
-load Z:\HCP\Enrique\Results\allsubs_pow-dur_epis_LeftHand.mat
+load(fullfile(p.data, 'allsubs_pow-dur_epis_LeftHand.mat'))
 trial_pow_pre_Left = trial_pow_pre;
 trial_pow_post_Left = trial_pow_post;
 trial_durcyc_pre_Left = trial_durcyc_pre;
 trial_durcyc_post_Left = trial_durcyc_post;
-load Z:\HCP\Enrique\Results\allsubs_pow-dur_epis_RightHand.mat
+load(fullfile(p.data, 'allsubs_pow-dur_epis_RightHand.mat'))
 trial_pow_pre_Right = trial_pow_pre;
 trial_pow_post_Right = trial_pow_post;
 trial_durcyc_pre_Right = trial_durcyc_pre;
@@ -394,7 +417,7 @@ nPerms = 1000;
 max_t_null_pow    = zeros(nPerms,1, 'single');
 max_t_null_cycles = zeros(nPerms,1, 'single');
 
-for p = 1:nPerms
+for perm = 1:nPerms
     % Flip signs
     sign_flips = randi([0, 1], Nsub, 1) * 2 - 1;   
     perm_diff_pow    = group_diff_pow .* sign_flips;
@@ -409,8 +432,8 @@ for p = 1:nPerms
     perm_t_cycles    = perm_mean_cycles ./ perm_sd_cycles;
     
     % Keep t-max of this perm 
-    max_t_null_pow(p)    = max(abs(perm_t_pow),[], 'all');
-    max_t_null_cycles(p) = max(abs(perm_t_cycles), [], 'all');
+    max_t_null_pow(perm)    = max(abs(perm_t_pow),[], 'all');
+    max_t_null_cycles(perm) = max(abs(perm_t_cycles), [], 'all');
     
 end
 
@@ -439,10 +462,10 @@ sBOSC_nii(mean(t_pow_result(:,fband),2), ['ttest_power_beta']);
 sBOSC_nii(mean(t_cycles_result(:,fband),2), ['ttest_cycles_beta']);
 
 cfg = [];
-cfg.colmap = slanCM('vik');
+cfg.colmap = slanCM('vik');      % slanCM colormaps (MATLAB File Exchange)
 cfg.colim = [-10 10]
 % cfg.interpmethod = 'linear'
-sBOSC_sourcefig(sum(t_pow_result(:,fband),2),[],cfg)
+sBOSC_sourcefig(sum(t_pow_result(:,fband),2), cfg)
 
 [valmax, voxmax] = max(t_pow_result(:,fband));
 [~,idxmax] = max(valmax);
@@ -498,11 +521,11 @@ ax = gca;
 ax.FontSize = 12;
 ax.FontName = 'Arial';
 ax.LineWidth = 1.2;
-ax.TickDir = 'out'; 
-ax.Box = 'off'; 
+ax.TickDir = 'out';
+ax.Box = 'off';
 xlim([min(frex) max(frex)]);
 xlabel('Frequency (Hz)', 'FontSize', 14, 'FontWeight', 'bold');
-ylabel('Raw Power', 'FontSize', 14, 'FontWeight', 'bold');
+ylabel('Duration (s)', 'FontSize', 14, 'FontWeight', 'bold');
 lgd = legend([p1, p2], {'Contra', 'Ipsi'}, 'Location', 'northeast');
 lgd.Box = 'off';
 lgd.FontSize = 10;
@@ -510,16 +533,16 @@ lgd.FontSize = 10;
 figure('Color', 'w', 'Units', 'centimeters', 'Position', [5, 5, 15, 10]);
 p1 = plot(frex, mean_pre_cycR(voxmax(idxmax),:), 'Color', [0 0.4470 0.7410], 'LineWidth', 2.5); 
 hold on;
-p2 = plot(frex, mean_pre_cycL(voxmax(idxmax),:), 'Color', [0.8500 0.3250 0.0980], 'LineWidth', 2.5); 
+p2 = plot(frex, mean_pre_cycL(voxmax(idxmax),:), 'Color', [0.8500 0.3250 0.0980], 'LineWidth', 2.5);
 ax = gca;
 ax.FontSize = 12;
 ax.FontName = 'Arial';
 ax.LineWidth = 1.2;
-ax.TickDir = 'out'; 
+ax.TickDir = 'out';
 ax.Box = 'off';
 xlim([min(frex) max(frex)]);
 xlabel('Frequency (Hz)', 'FontSize', 14, 'FontWeight', 'bold');
-ylabel('Raw Power', 'FontSize', 14, 'FontWeight', 'bold');
+ylabel('Duration (s)', 'FontSize', 14, 'FontWeight', 'bold');
 lgd = legend([p1, p2], {'Contra', 'Ipsi'}, 'Location', 'northeast');
 lgd.Box = 'off';
 lgd.FontSize = 10;

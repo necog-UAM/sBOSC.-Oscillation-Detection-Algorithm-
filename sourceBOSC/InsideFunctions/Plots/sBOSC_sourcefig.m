@@ -1,14 +1,14 @@
 function sBOSC_sourcefig(datasource, cfg)
 
 %%
-% Generates a brain source image and optionally saves image.
+% Plots source data on the inflated cortical surface (both hemispheres, lateral and medial views).
 % Fieldtrip required. Can input color lims as cfg.colim.
 %   sBOSC_sourcefig(datasource) plots the source
 %   sBOSC_sourcefig(datasource, cfg) plots the data applying custom 
 %   plot configurations.
 %
 %   Inputs:
-%           datasource - Numeric vector containing exactly 1925 or 3294 voxels.
+%           datasource - Numeric vector containing exactly 1925 or 3423 voxels.
 %
 %           cfg        - (Optional) Structure containing visual configurations:
 %
@@ -20,9 +20,11 @@ function sBOSC_sourcefig(datasource, cfg)
 %                           Default is 'auto'.
 
 
-% Fieldtrip path (breaks if ft_defualts)
+% FieldTrip is required
 ftPath = fileparts(which('ft_defaults'));
-addpath(genpath(ftPath));
+if isempty(ftPath)
+    error('sBOSC:MissingDependency', 'FieldTrip not found. Add it to the path and run ft_defaults.');
+end
 
 % Defaults
 if nargin < 2
@@ -48,26 +50,26 @@ end
 datasource = datasource(:);
 Nvox = length(datasource);
 
-if Nvox ~= 1925 && Nvox ~= 3294
-    error('Input data must have exactly 1925 or 3294 voxels.');
+if Nvox ~= 1925 && Nvox ~= 3423
+    error('Input data must have exactly 1925 or 3423 voxels.');
 end
 
 % Load sources
 if Nvox == 1925
     t = load('source_template_10mm_1925.mat');
 else
-    t = load('source_template_10mm_3294.mat');
+    t = load('source_template_10mm_3423.mat');
 end
 inside = t.source.inverse.inside;
 
-mdl = load('standard_sourcemodel3d10mm.mat');
+mdl = load(fullfile(ftPath, 'template', 'sourcemodel', 'standard_sourcemodel3d10mm.mat'));
 source_mni = mdl.sourcemodel;
 source_mni.inside = inside;
 source_mni.avg.pow = nan(length(inside), 1);
 source_mni.avg.pow(inside) = datasource;
 source_mni.time = 1;
 
-templ = load('standard_mri.mat');
+templ = load(fullfile(ftPath, 'template', 'headmodel', 'standard_mri.mat'));
 
 % Interpolation
 cfg_interp = [];
@@ -77,7 +79,7 @@ cfg_interp.interpmethod = interpmethod;
 source_interp = ft_sourceinterpolate(cfg_interp, source_mni, templ.mri);
 
 % Plot
-f = figure('WindowState','maximized','Color','w');
+figure('WindowState','maximized','Color','w');
 
 cfg_plot = [];
 cfg_plot.method        = 'surface';
@@ -92,13 +94,13 @@ cfg_plot.funcolorlim = funcolorlim;
 cfg_plot.funcolormap = funcolormap;
 
 % Left Hemisphere
-cfg_plot.surffile     = 'surface_pial_left.mat';
+cfg_plot.surffile     = fullfile(ftPath, 'template', 'anatomy', 'surface_pial_left.mat');
 cfg_plot.surfinflated = 'surface_inflated_left_caret_white.mat';
 subplot(2,2,1); ft_sourceplot(cfg_plot, source_interp); view([-90 0]); camlight('left');
 subplot(2,2,3); ft_sourceplot(cfg_plot, source_interp); view([90 0]);  camlight('left');
 
 % Right Hemisphere
-cfg_plot.surffile     = 'surface_pial_right.mat';
+cfg_plot.surffile     = fullfile(ftPath, 'template', 'anatomy', 'surface_pial_right.mat');
 cfg_plot.surfinflated = 'surface_inflated_right_caret_white.mat';
 subplot(2,2,2); ft_sourceplot(cfg_plot, source_interp); view([90 0]);  camlight('right');
 subplot(2,2,4); ft_sourceplot(cfg_plot, source_interp); view([-90 0]); camlight('right');

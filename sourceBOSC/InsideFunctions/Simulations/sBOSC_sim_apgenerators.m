@@ -2,7 +2,7 @@
 % Randomly select voxels to be aperiodic generators that are at a safe
 % distance from designed oscillatory sources.
 
-function apgens = sBOSC_Sim_apgenerators(cfg)
+function apgens = sBOSC_sim_apgenerators(cfg)
 
 rng(cfg.seed)
 

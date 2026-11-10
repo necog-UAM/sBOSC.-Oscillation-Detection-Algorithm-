@@ -108,10 +108,18 @@ for ev = 1:length(cfg.events)
             wave = wave ./ max(abs(wave));
         case 'sine'
             wave = sin(phase);
+        otherwise
+            error('sBOSC:InvalidInput', 'Event %d: shape must be ''sine'' or ''mu''.', ev);
     end
     
     % Smooth, amplitude scaling and normalization
-    taper = tukeywin(npnts, 0.5)';
+    % Tukey window: fraction of the event with cosine ramps (0 = rectangular, 1 = Hann)
+    if isfield(event, 'taper') && ~isempty(event.taper)
+        taper_ratio = event.taper;
+    else
+        taper_ratio = 0.1;
+    end
+    taper = tukeywin(npnts, taper_ratio)';
     final_wave = wave .* taper;
     final_wave = (final_wave ./ rms(final_wave));
     

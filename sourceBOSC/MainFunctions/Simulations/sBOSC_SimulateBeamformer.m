@@ -71,7 +71,8 @@ for i = 1:numel(vin_bf)
 end
 bf_label = grid2.label;
 
-load standard_sourcemodel3d10mm % from Fieldtrip
+ftPath = fileparts(which('ft_defaults'));
+load(fullfile(ftPath, 'template', 'sourcemodel', 'standard_sourcemodel3d10mm.mat')) % from Fieldtrip
 inverse.avg.ori = {};
 inverse.avg.mom = {};
 inverse.avg.noisecov = {};
@@ -105,7 +106,7 @@ filter_label = datacov.label;
 % Downsample signal
 cfg = [];
 cfg.resamplefs = 256;
-[simsignal_source] = ft_resampledata(cfg, simsignal)
+[simsignal_source] = ft_resampledata(cfg, simsignal);
 
 simsignal_source.filter      = filters;
 simsignal_source.filterlabel = filter_label;

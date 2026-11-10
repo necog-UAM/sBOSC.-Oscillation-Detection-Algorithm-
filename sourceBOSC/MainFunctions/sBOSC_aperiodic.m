@@ -1,14 +1,36 @@
 function aperiodic_data = sBOSC_aperiodic(data, cfg)
 
 %% sBOSC_aperiodic
-% Estimates the aperiodic (1/f) component of source-reconstructed data with specparam
-% (FOOOF) and reconstructs it as a time series.
+% Estimates the aperiodic (1/f) component of source-reconstructed data and reconstructs
+% it as a time series.
 %
 % Description:
-%   1- A power spectrum is computed for each voxel.
-%   2- specparam is fitted to each spectrum.
-%   3- The aperiodic time series is rebuilt by inverse FFT
-%      using the aperiodic fit and a random or the original phase.
+%   1- A power spectrum of each voxel is computed from the whole recording (Welch) or,
+%      for trials, as the average of the spectra of all trials.
+%   2- specparam (FOOOF) is fitted to each spectrum to model the oscillatory peaks.
+%      The aperiodic spectrum is the power spectrum with the modelled peaks removed.
+%      Peaks at the edges of the fit range are not removed, since they model the curvature
+%      of the aperiodic component. Outside the fit range the spectrum is kept, so cfg.frex
+%      in sBOSC_timefreq must lie within the fit range.
+%   3- The aperiodic time series is rebuilt by inverse FFT with the aperiodic spectrum:
+%      - random phase  : in a single block (whole recording, or each trial).
+%      - original phase: with a bank of filters in each block (whole recording, or each
+%                        trial), so that transient oscillations are attenuated. Each
+%                        narrow-band filter keeps the instantaneous phase of the data and
+%                        takes the envelope of the random-phase signal in that filter, which
+%                        keeps the natural fluctuations of the background. The spectrum is
+%                        then matched to the aperiodic spectrum, with one correction for all
+%                        trials. The amplitude of the data is not kept.
+%   A single aperiodic spectrum is estimated for the whole recording, so the aperiodic
+%   background is assumed to be stationary.
+%
+%   Amount of data: with few data the mean spectrum is noisy and specparam models some of the
+%   noise as peaks. Removing them leaves the aperiodic spectrum, and therefore the threshold of
+%   sBOSC_timefreq, too low, so more background episodes are detected; the FDR of sBOSC_fdr is
+%   then optimistic, since its control uses the same aperiodic spectrum. In tests with 1/f noise,
+%   data / aperiodic power above 8 Hz was 1.13-1.19 with 10 trials, 1.04-1.06 with 20 trials and
+%   1.00 with 30 or more trials (1-4 s each); for continuous data, 1.10-1.20 with 6 s and 1.00
+%   with 10 s or more. A warning is given below 30 trials or 10 s.
 %
 % Input Arguments:
 % - data : [struct] Source-reconstructed data in FieldTrip format.
@@ -18,29 +40,34 @@ function aperiodic_data = sBOSC_aperiodic(data, cfg)
 %
 %        cfg.datatype     : [string] 'continuous' or 'trials'.
 %
-%        cfg.windowlength : [scalar or 'all'] (for continuous data only). 
-%                           Length (s) of the windows in which the aperiodic 
-%                           component is estimated. 
-%                           [Default: 'all'].
-%
-%        cfg.overlap      : [scalar] (for continuous data only with cfg.windowlength different from all)
-%                           Proportion of overlap between consecutive windows (0 to 1). 
-%                           [Default: 0.5].
-%
-%        cfg.welchwin     : [scalar] (Continuous only). Length (s) of the Welch segments
-%                           used to compute the spectrum for specparam. 
-%                           In trials, a spectrum is computed for each
-%                           trial.
-%                           [Default: 2].
-%
 %        cfg.keep_phase   : [logical] Phase of the reconstructed aperiodic signal.
-%                               false: random phase. 
-%                               true : original phase of the data.
+%                               false: random phase. Transient oscillations are removed.
+%                               true : original phase of the data. Transient oscillations
+%                                      are attenuated, not removed.
 %                           [Default: false].
 %
-%        cfg.fooof        : [struct] specparam options.
+%        cfg.cycles       : [scalar] (cfg.keep_phase = true only). Duration of the filters, in
+%                           cycles of their frequency. Fewer cycles attenuate short oscillations
+%                           more, but the threshold drops slightly. Frequencies where these
+%                           cycles do not fit in the block use the cycles that fit:
+%                           min(cfg.cycles, block duration x frequency).
+%                           [Default: 10].
 %
-%                           - .freq_range        : [min max] fit range (Hz).
+%        cfg.welchwin     : [scalar] (continuous data only). Length (s) of the Welch segments
+%                           used to compute the spectrum of the whole recording.
+%                           [Default: 2].
+%
+%        cfg.fooof        : [struct] specparam options, used to model the peaks.
+%
+%                           - .freq_range        : [min max] fit range (Hz). The aperiodic
+%                                                  spectrum replaces the data only within this
+%                                                  range, so it must contain cfg.frex.
+%                                                  Lower limit: above 0 and not below the first
+%                                                  frequency of the spectrum (1/cfg.welchwin,
+%                                                  0.5 Hz with 2-s segments; 1/trial length for
+%                                                  trials). Below 1 Hz there are few spectral
+%                                                  bins and slow drifts dominate.
+%                                                  Upper limit: Nyquist frequency (fsample/2).
 %                                                  [Default: [1 45]].
 %                           - .aperiodic_mode    : 'fixed' or 'knee'. 
 %                                                  [Default: 'knee'].
@@ -54,10 +81,25 @@ function aperiodic_data = sBOSC_aperiodic(data, cfg)
 %                           - .peak_threshold    : relative peak threshold (SD of the
 %                                                  flattened spectrum). [Default: 2].
 %
+%        cfg.fit          : [struct] Aperiodic spectrum already estimated from the same data
+%                           (the .fit output of a previous call). specparam is not fitted
+%                           again; only the time series is rebuilt. Used by sBOSC_fdr.
+%                           [Default: none, specparam is fitted].
+%
+%        cfg.parallel     : 'yes', 'no' or number of workers. Shares the specparam fits out
+%                           among the cores (Parallel Computing Toolbox). Same result as in
+%                           serial. Starting the pool takes about 30 s the first time in a
+%                           MATLAB session, so it pays off with many voxels or several calls.
+%                           Without the toolbox, or if the pool cannot start, it runs in
+%                           serial with a warning. Not used when cfg.fit is given.
+%                           [Default: 'no'].
+%
 % Output:
 % - aperiodic_data : [struct] FieldTrip structure with the aperiodic time series.
 %                    .trial{trl} : [nVox x nTime] aperiodic signal of each voxel.
 %                    .cfg        : configuration used.
+%                    .fit        : aperiodic spectrum estimated by specparam
+%                                  (.apspec [nVox x nFreqs], .fFit, .welch_win).
 %
 
 % -------------------------------------------------------- %
@@ -88,29 +130,24 @@ if ~any(strcmp(cfg.datatype, {'continuous', 'trials'}))
     error('sBOSC:InvalidInput', 'cfg.datatype must be ''continuous'' or ''trials''.');
 end
 
-% 1.2 Window length and overlap (continuous)
-if strcmp(cfg.datatype, 'continuous')
-    if ~isfield(cfg, 'windowlength') || isempty(cfg.windowlength)
-        cfg.windowlength = 'all';
-    end
-    if ~isfield(cfg, 'overlap') || isempty(cfg.overlap)
-        cfg.overlap = 0.5;
-    end
-    if cfg.overlap < 0 || cfg.overlap >= 1
-        error('sBOSC:InvalidInput', 'cfg.overlap must be >= 0 and < 1.');
-    end
+% 1.2 Phase of the reconstructed aperiodic signal
+if ~isfield(cfg, 'keep_phase') || isempty(cfg.keep_phase)
+    cfg.keep_phase = false;
 end
 
-% 1.3 Welch segment length (continuous)
+% 1.3 Filter duration (original phase)
+if ~isfield(cfg, 'cycles') || isempty(cfg.cycles)
+    cfg.cycles = 10;
+end
+if ~isscalar(cfg.cycles) || cfg.cycles <= 0
+    error('sBOSC:InvalidInput', 'cfg.cycles must be a positive scalar.');
+end
+
+% 1.4 Welch segment length (continuous)
 if strcmp(cfg.datatype, 'continuous')
     if ~isfield(cfg, 'welchwin') || isempty(cfg.welchwin)
         cfg.welchwin = 2;
     end
-end
-
-% 1.4 Phase of the reconstructed aperiodic signal
-if ~isfield(cfg, 'keep_phase') || isempty(cfg.keep_phase)
-    cfg.keep_phase = false;
 end
 
 % -------------------------------------------------------- %
@@ -128,96 +165,73 @@ aperiodic_data = data;
 
 switch cfg.datatype
 
-    %% Case: continuous
+    %% Case: continuous. The whole recording as a single block.
     case 'continuous'
 
-        datamatrix = data.trial{1};
-        [nVox, nTime] = size(datamatrix);
+        blocks = data.trial(1);
 
-        if ischar(cfg.windowlength) && strcmp(cfg.windowlength, 'all')
-
-            % Whole recording: a single block (no copy of the data, no cross-fade)
-            aperiodic_data.trial = aperiodic2time(data.trial(1), fs, cfg);
-
-        else
-
-            windowsamples = round(cfg.windowlength * fs);
-            step_samples  = round(windowsamples * (1 - cfg.overlap));
-
-            aperiodic_continuous = zeros(nVox, nTime);
-            overlap_ct           = zeros(1, nTime);
-
-            % Start index
-            win_starts = 1:step_samples:nTime;
-
-            for w = 1:length(win_starts)
-                idx_st  = win_starts(w);
-                idx_end = idx_st + windowsamples - 1;
-
-                % Extend current window to the end of the signal
-                if w < length(win_starts)
-                    next_end = win_starts(w+1) + windowsamples - 1;
-                    if next_end > nTime
-                        idx_end = nTime;
-                    end
-                end
-
-                idx_end = min(idx_end, nTime);
-
-                aperiodic_block = aperiodic2time({datamatrix(:, idx_st:idx_end)}, fs, cfg);
-
-                % Hanning cross-fade between windows
-                current_win_len = idx_end - idx_st + 1;
-                crossfade_win = hanning(current_win_len)';
-
-                aperiodic_continuous(:, idx_st:idx_end) = aperiodic_continuous(:, idx_st:idx_end) + ...
-                                                          aperiodic_block{1} .* crossfade_win;
-                overlap_ct(idx_st:idx_end) = overlap_ct(idx_st:idx_end) + crossfade_win;
-
-                if idx_end == nTime; break; end
-            end
-
-            % Average overlapping regions
-            aperiodic_data.trial{1} = aperiodic_continuous ./ overlap_ct;
-        end
-
-    %% Case: trials. Single aperiodic estimate for all trials.
+    %% Case: trials. Each trial is a block.
     case 'trials'
 
-        % All trials must have the same number of voxels and samples
         sz = cellfun(@size, data.trial, 'UniformOutput', false);
         if numel(unique(cellfun(@(x) x(1), sz))) > 1 || numel(unique(cellfun(@(x) x(2), sz))) > 1
             error('sBOSC:DimError', 'All trials must have the same number of voxels and samples.');
         end
 
-        % Trials are processed directly from data.trial (no 3-D copy of the data)
-        aperiodic_data.trial = aperiodic2time(data.trial, fs, cfg);
+        blocks = data.trial;
 end
 
-% Configuration used
+% Too few data: the mean spectrum is noisy and specparam models noise as peaks (see the help)
+if strcmp(cfg.datatype, 'trials') && numel(blocks) < 30
+    warning('sBOSC:FewData', ['Only %d trials. With fewer than 30 trials specparam can model noise as ' ...
+        'peaks, so the aperiodic signal is too low (up to 15-20%% above 8 Hz with 10 trials) and the ' ...
+        'threshold too. See the help of sBOSC_aperiodic.'], numel(blocks));
+elseif strcmp(cfg.datatype, 'continuous') && size(blocks{1}, 2) / fs < 10
+    warning('sBOSC:FewData', ['Only %.1f s of data. With less than 10 s specparam can model noise as ' ...
+        'peaks, so the aperiodic signal is too low (up to 15-20%% above 8 Hz with 6 s) and the ' ...
+        'threshold too. See the help of sBOSC_aperiodic.'], size(blocks{1}, 2) / fs);
+end
+
+% Single aperiodic estimate from all blocks, or the one already estimated (cfg.fit)
+if isfield(cfg, 'fit') && ~isempty(cfg.fit)
+    fit = cfg.fit;
+    cfg = rmfield(cfg, 'fit');
+    if size(fit.apspec, 1) ~= size(blocks{1}, 1)
+        error('sBOSC:InvalidInput', 'cfg.fit has %d voxels and the data %d.', size(fit.apspec, 1), size(blocks{1}, 1));
+    end
+else
+    fit = fit_aperiodic(blocks, fs, cfg);
+end
+
+% Random phase
+random_signal = aperiodic2time(blocks, fs, fit);
+
+if cfg.keep_phase
+    % Original phase: bank of filters. The mean of each block is removed, as with random phase
+    aperiodic_data.trial = filterbank2time(blocks, random_signal, fs, cfg, fit);
+    aperiodic_data.trial = cellfun(@(x) x - mean(x, 2), aperiodic_data.trial, 'UniformOutput', false);
+else
+    aperiodic_data.trial = random_signal;
+end
+
+% Configuration and aperiodic spectrum used
 aperiodic_data.cfg = cfg;
+aperiodic_data.fit = fit;
 
 end
 
 % -------------------------------------------------------- %
-% Local function: Welch -> specparam -> IFFT reconstruction
+% Local function: Welch -> specparam -> aperiodic spectrum
 % -------------------------------------------------------- %
 
-function aperiodic_blocks = aperiodic2time(blocks, fs, cfg)
-% blocks: cell array of [nVox x nTime] matrices (one continuous window, or all trials)
-% aperiodic_blocks: cell array with the aperiodic signal of each block
+function fit = fit_aperiodic(blocks, fs, cfg)
+% blocks: cell array of [nVox x nTime] matrices (the whole recording, or all trials)
+% fit   : .fFit      frequencies of the specparam fit range (Hz)
+%         .apspec    [nVox x nFitFreqs] aperiodic power per Welch bin
+%         .welch_win Welch segment length (samples)
 
     nBlocks = numel(blocks);
     [nVoxblock, nfft] = size(blocks{1});
-
-    if mod(nfft, 2) == 0
-        limit = nfft/2 + 1;
-        is_even = true;
-    else
-        limit = (nfft+1)/2;
-        is_even = false;
-    end
-    frq = (0:limit-1) * (fs / nfft);
 
     % Voxels are processed in chunks to limit memory
     chunk   = max(1, min(nVoxblock, floor(2e7 / (16 * nfft))));
@@ -254,18 +268,87 @@ function aperiodic_blocks = aperiodic2time(blocks, fs, cfg)
     % specparam options
     opts = get_fooof_options(frqw, cfg);
 
-    % specparam
-    [fFit, fg] = process_fooof("FOOOF_matlab", TF, frqw(2:end), opts, opts.hasOptimTools);
+    % specparam (each voxel is fitted independently, so splitting voxels among workers gives
+    % the same result)
+    nw = parallel_workers(cfg);
+    if nw > 0
+        % Voxels split into chunks, one specparam call per chunk, chunks shared out among workers
+        nCh   = min(nVoxblock, 4 * nw);
+        edges = round(linspace(0, nVoxblock, nCh + 1));
+        TFc   = cell(1, nCh);
+        for k = 1:nCh, TFc{k} = TF(edges(k)+1:edges(k+1), :, :); end
+        fFc = cell(1, nCh); fgc = cell(1, nCh);
+        frq = frqw(2:end); hasOpt = opts.hasOptimTools;
+        parfor (k = 1:nCh, nw)
+            [fFc{k}, fgc{k}] = process_fooof("FOOOF_matlab", TFc{k}, frq, opts, hasOpt);
+        end
+        fFit = fFc{1};
+        fgc  = cellfun(@(x) x(:), fgc, 'UniformOutput', false);
+        fg   = vertcat(fgc{:});
+    else
+        [fFit, fg] = process_fooof("FOOOF_matlab", TF, frqw(2:end), opts, opts.hasOptimTools);
+    end
 
-    % Aperiodic fit [nVox x nFitFreqs]
-    apfit = [fg.ap_fit];
-    apfit = reshape(apfit, [length(fg(1).ap_fit), length(fg)])';
-
+    % Model of the peaks of each voxel, without the peaks at the edges of the fit range.
+    % Edge peaks model the curvature of the aperiodic component, not oscillations (FOOOF border
+    % rule, not applied by the Brainstorm wrapper when the Optimization Toolbox is used).
     fFit    = fFit(:)';
+    peakfit = zeros(nVoxblock, numel(fFit));
+    for v = 1:nVoxblock
+        P = fg(v).peak_params;                                % [centre (Hz), height (log10), sd (Hz)]
+        if ~isempty(P)
+            P = P((P(:,1) - opts.freq_range(1)) > opts.border_threshold * P(:,3) & ...
+                  (opts.freq_range(2) - P(:,1)) > opts.border_threshold * P(:,3), :);
+        end
+        logpk = zeros(size(fFit));
+        for j = 1:size(P,1)
+            if strcmp(opts.peak_type, 'cauchy')
+                logpk = logpk + P(j,2) ./ (1 + ((fFit - P(j,1)) / P(j,3)).^2);
+            else
+                logpk = logpk + P(j,2) * exp(-((fFit - P(j,1)) / P(j,3)).^2 / 2);
+            end
+        end
+        peakfit(v, :) = 10.^logpk;
+    end
+
+    % Aperiodic spectrum: power spectrum with the modelled peaks removed [nVox x nFitFreqs]
+    % (the parametric aperiodic fit does not follow the curvature of the spectrum)
+    [~, ifr] = min(abs(frqw(:) - fFit), [], 1);              % fit frequencies on the Welch grid
+    fit.apspec    = mean_pow_w(:, ifr) ./ peakfit;
+    fit.fFit      = fFit;
+    fit.welch_win = welch_win;
+end
+
+% -------------------------------------------------------- %
+% Local function: aperiodic fit -> IFFT reconstruction
+% -------------------------------------------------------- %
+
+function aperiodic_blocks = aperiodic2time(blocks, fs, fit)
+% blocks: cell array of [nVox x nTime] matrices (the whole recording, or all trials)
+% fit   : output of fit_aperiodic
+% aperiodic_blocks: cell array with the random-phase aperiodic signal of each block
+
+    nBlocks = numel(blocks);
+    [nVoxblock, nfft] = size(blocks{1});
+
+    if mod(nfft, 2) == 0
+        limit = nfft/2 + 1;
+        is_even = true;
+    else
+        limit = (nfft+1)/2;
+        is_even = false;
+    end
+    frq = (0:limit-1) * (fs / nfft);
+
+    % Voxels are processed in chunks to limit memory
+    chunk   = max(1, min(nVoxblock, floor(2e7 / (16 * nfft))));
+    vStarts = 1:chunk:nVoxblock;
+
+    % Aperiodic fit on the frequency grid of this block, as power per bin
     frq_all = frq(2:end);
-    idxFit = find(frq_all >= fFit(1) & frq_all <= fFit(end));
-    apfit  = 10 .^ interp1(log10(fFit(:)), log10(apfit'), log10(frq_all(idxFit)'))';
-    apfit  = apfit * (welch_win / nfft);
+    idxFit = find(frq_all >= fit.fFit(1) & frq_all <= fit.fFit(end));
+    apspec = 10 .^ interp1(log10(fit.fFit(:)), log10(fit.apspec'), log10(frq_all(idxFit)'))';
+    apspec = apspec * (fit.welch_win / nfft);
 
     %% 3. IFFT reconstruction (per block and voxel chunk)
 
@@ -293,7 +376,7 @@ function aperiodic_blocks = aperiodic2time(blocks, fs, cfg)
             if is_even; pow_fft(:, end) = amp_fft(:, end).^2; end % Nyquist
 
             recap_pow = pow_fft;
-            recap_pow(:, 1 + idxFit) = apfit(vIdx, :);
+            recap_pow(:, 1 + idxFit) = apspec(vIdx, :);
             recap_pow(:, 1) = 0;                                 % DC removed: the aperiodic signal has zero mean
 
             % Recover amplitude
@@ -305,14 +388,12 @@ function aperiodic_blocks = aperiodic2time(blocks, fs, cfg)
             end
             recap_ampl = sqrt(recap_ampl) * nfft;
 
-            % Phase: original or random
+            % Random phase
             dataphase = angle(data_fft(:, 1:limit));
-            if ~cfg.keep_phase
-                nyq = dataphase(:, end);
-                dataphase(:, 2:end) = 2 * pi * rand(nv, limit - 1);
-                if is_even
-                    dataphase(:, end) = nyq;                     % Nyquist must stay real
-                end
+            nyq = dataphase(:, end);
+            dataphase(:, 2:end) = 2 * pi * rand(nv, limit - 1);
+            if is_even
+                dataphase(:, end) = nyq;                         % Nyquist must stay real
             end
 
             positivefx = recap_ampl .* exp(1i * dataphase);
@@ -330,6 +411,86 @@ function aperiodic_blocks = aperiodic2time(blocks, fs, cfg)
     end
 end
 
+
+% -------------------------------------------------------- %
+% Local function: original phase with a bank of filters
+% -------------------------------------------------------- %
+
+function aperiodic = filterbank2time(blocks, random_blocks, fs, cfg, fit)
+% blocks       : cell array of [nVox x nTime] matrices (the whole recording, or all trials)
+% random_blocks: cell array with the random-phase aperiodic signal of each block
+% aperiodic    : cell array. Phase of the data, envelope of the random-phase signal in each
+%                filter. Outside the bank the data is kept, as in aperiodic2time
+
+    nBlocks = numel(blocks);
+    [nVox, nTime] = size(blocks{1});
+    frq = (0:nTime-1) * fs / nTime;
+    pos = find(frq > 0 & frq < fs/2);
+
+    % Overlapping log-spaced filters of cfg.cycles cycles, or the cycles that fit in the block,
+    % which sum to one. The bank starts two octaves below the fit range, so that the step between
+    % filtered and unfiltered data stays away from the frequencies of interest
+    duration = nTime / fs;
+    fmin     = fit.fFit(1) / 4;
+    centres  = fmin;
+    while true
+        next = centres(end) * exp(0.44 / min(cfg.cycles, duration * centres(end)));
+        if next > fit.fFit(end), break; end
+        centres(end + 1) = next; %#ok<AGROW>
+    end
+    widths  = 0.88 ./ min(cfg.cycles, duration * centres(:));    % half-power width (log frequency)
+    filters = exp(-(log(frq(pos)) - log(centres(:))).^2 ./ (2 * (widths/2.355).^2));
+    inBank  = frq(pos) >= fmin & frq(pos) <= fit.fFit(end);
+    filters(:, ~inBank) = 0;
+    filters(:, inBank)  = filters(:, inBank) ./ sum(filters(:, inBank), 1);
+
+    outBank = true(1, nTime);
+    outBank(pos(inBank)) = false;
+    outBank(nTime + 2 - pos(inBank)) = false;
+
+    % Voxels are processed in chunks to limit memory
+    chunk     = max(1, min(nVox, floor(2e7 / (16 * nTime))));
+    aperiodic = repmat({zeros(nVox, nTime)}, 1, nBlocks);
+    weights   = filters.^2;
+
+    for v0 = 1:chunk:nVox
+        vIdx = v0 : min(v0 + chunk - 1, nVox);
+        power_random = 0;
+        power_block  = 0;
+
+        for b = 1:nBlocks
+            data_fft   = fft(double(blocks{b}(vIdx, :)), [], 2);
+            random_fft = fft(double(random_blocks{b}(vIdx, :)), [], 2);
+
+            % Analytic signal of each filter: phase of the data, envelope of the random-phase signal
+            block = real(ifft(data_fft .* outBank, [], 2));
+            for c = 1:numel(centres)
+                analytic = zeros(1, nTime);
+                analytic(pos) = 2 * filters(c, :);
+                band     = ifft(data_fft .* analytic, [], 2);
+                envelope = abs(ifft(random_fft .* analytic, [], 2));
+                block    = block + real(band ./ max(abs(band), eps)) .* envelope;
+            end
+            aperiodic{b}(vIdx, :) = block;
+
+            block_fft    = fft(block, [], 2);
+            power_random = power_random + abs(random_fft(:, pos)).^2 * weights';
+            power_block  = power_block + abs(block_fft(:, pos)).^2 * weights';
+        end
+
+        % Power of the random-phase signal in each filter, without changing the phase. A single
+        % correction for all blocks. The filters keep the resolution at low frequencies, where
+        % most of the RMS lies
+        gain     = sqrt(power_random ./ power_block);
+        gain     = gain * filters + (1 - sum(filters, 1));
+        fullgain = ones(numel(vIdx), nTime);
+        fullgain(:, pos) = gain;
+        fullgain(:, nTime + 2 - pos) = gain;
+        for b = 1:nBlocks
+            aperiodic{b}(vIdx, :) = real(ifft(fft(aperiodic{b}(vIdx, :), [], 2) .* fullgain, [], 2));
+        end
+    end
+end
 
 %% ------------------------------------------------------------------------
 %  specparam configuration helper
@@ -389,5 +550,41 @@ function val = get_opt_manual(st, name, def)
         val = st.(name);
     else
         val = def;
+    end
+end
+
+function nw = parallel_workers(cfg)
+% Number of workers for specparam (0 = serial). Falls back to serial, with a warning, when the
+% Parallel Computing Toolbox is missing or the pool cannot be started.
+    nw = 0;
+    if ~isfield(cfg, 'parallel') || isempty(cfg.parallel), return, end
+    p = cfg.parallel;
+    if ischar(p) || isstring(p)
+        if strcmpi(p, 'no'), return
+        elseif strcmpi(p, 'yes'), want = Inf;
+        else, error('sBOSC:InvalidInput', 'cfg.parallel must be ''yes'', ''no'' or a number of workers.');
+        end
+    elseif islogical(p) && isscalar(p)
+        if ~p, return, end
+        want = Inf;
+    elseif isnumeric(p) && isscalar(p) && p >= 0
+        if p <= 1, return, end
+        want = p;
+    else
+        error('sBOSC:InvalidInput', 'cfg.parallel must be ''yes'', ''no'' or a number of workers.');
+    end
+    if isempty(ver('parallel')) || ~license('test', 'Distrib_Computing_Toolbox')
+        warning('sBOSC:NoParallel', 'Parallel Computing Toolbox not available. Running specparam in serial.');
+        return
+    end
+    try
+        pool = gcp('nocreate');
+        if isempty(pool)
+            if isinf(want), pool = parpool; else, pool = parpool(want); end
+        end
+        nw = min(want, pool.NumWorkers);
+    catch err
+        warning('sBOSC:NoParallel', 'Parallel pool could not be started (%s). Running specparam in serial.', err.message);
+        nw = 0;
     end
 end

@@ -20,7 +20,7 @@ cd(data)
 
 hsfile    = findfile('.pos');
 headshape = ft_read_headshape(hsfile);    
-[mri,scp] = omega_coreg([], mri, headshape);    % mark fiducials: lpa (l), rpa (r) and nasion (n), then quit (q) 
+[mri,scp] = hscoreg([], mri, headshape);    % mark fiducials: lpa (l), rpa (r) and nasion (n), then quit (q) 
 
 
 save([dpath '\sub-' sub '\ses-' ses '\mri_coreg.mat'], 'mri', 'scp')

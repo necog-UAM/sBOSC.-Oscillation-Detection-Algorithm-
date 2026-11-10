@@ -1,5 +1,5 @@
 function simsignal = sBOSC_SimulateSignalSource(cfg)
-%% sBOSC_SimulteSignal_Source
+%% sBOSC_SimulateSignalSource
 % Simulates MEG signal in brain sources and projects it to MEG sensors.
 
 % Description:
@@ -29,20 +29,33 @@ function simsignal = sBOSC_SimulateSignalSource(cfg)
 %       - .freq         : [numeric] Frequency of the oscillation in Hz.
 %       - .cycles       : [numeric] Number of cycles in the event.
 %       - .snr          : [numeric] Target Signal-to-Noise Ratio (RMS signal / RMS noise).
-%       - .snr_domain   : [string] Domain for the SNR calculation: SNR can
-%                         be adjusted at the 'source' or 'channel'. If
-%                         adjusted at the channel, SNR at source will be
-%                         higher than input, since to achieve a certain SNR
-%                         at the channels, the event at the source must be higher. 
+%       - .snr_domain   : [string] Domain for the SNR calculation:
+%                         'source' : SNR in the reconstructed voxel. RMS of the oscillation
+%                                    reconstructed by the beamformer during the event, relative
+%                                    to the RMS of the reconstructed background (aperiodic +
+%                                    noise) of that voxel, at 256 Hz. The beamformer filter is
+%                                    computed as in sBOSC_SimulateBeamformer, from the covariance
+%                                    of the background, and the oscillation is simulated with the
+%                                    dipole orientation estimated by that beamformer.
+%                         'channel': SNR at the sensor where the event is largest, relative
+%                                    to the normalised sensor background.
 %                         (Default: 'source').
 %       - .shape        : [string] Waveform shape,'sine', 'mu'. 
 %                         (Default: 'sine')
 %       - .coexist_with : [numeric] Index of another event to temporally 
 %                         overlap with. Set to 0 for independent timing.
 %       - .centered     : [string] Whether the oscillation should be placed at the
-%                         middle of the simulated signal. 
+%                         middle of the simulated signal.
 %                         (Default: 'no').
-%                       
+%       - .taper        : [scalar 0-1] Fraction of the event with cosine ramps at its
+%                         edges (Tukey window): 0 = rectangular, 1 = Hann. The amplitude is
+%                         scaled so that the RMS of the whole event gives the SNR.
+%                         (Default: 0.1. Simulations before November 2026 used 0.5).
+%
+% Random numbers: the simulation uses MATLAB's global random stream and does not reset it.
+% Call rng(seed) before it to reproduce a simulation, or rng('shuffle') for a different one
+% each time. (Simulations before November 2026 called rng('shuffle') internally, so they
+% cannot be reproduced exactly.)
 %
 % Output Arguments:
 % -----------------
@@ -164,7 +177,8 @@ aperiodicdata = lfvx*aperiodic_vol;
 % Add gaussian noise on sensors
 gausnoise = randn(size(aperiodicdata,1), size(aperiodicdata,2)) .* prctile(prctile(abs(aperiodicdata),50),50);
 aperiodicdata = aperiodicdata + gausnoise;
-aperiodicdata_norm = aperiodicdata ./ mean(rms(aperiodicdata,2),'omitmissing');
+scale = mean(rms(aperiodicdata,2),'omitmissing');        % sensor normalisation
+aperiodicdata_norm = aperiodicdata ./ scale;
 
     %--% Figure: Aperiodic + gaussian noise  in sensors
     if strcmp(figures,'yes')
@@ -193,6 +207,9 @@ for ev=1:nevents
     else
         cfg_osc.events(ev).centered = 'no'; % Default
     end
+    if isfield(cfg.events, 'taper')
+        cfg_osc.events(ev).taper = cfg.events(ev).taper;   % empty: default of sBOSC_Simulate_Oscillation
+    end
 end
 
 [oscillation, osc_pnts] = sBOSC_Simulate_Oscillation(cfg_osc);
@@ -207,6 +224,7 @@ unique_vox = unique(simvox, 'stable');
 
 
 %% Event loop (oscillations)
+bf = cell(1, numel(unique_vox));                         % beamformer filter and background RMS of each event voxel
 for ev = 1:nevents
     v_idx     = simvox(ev);
     ev_snr    = simsnr(ev);
@@ -222,19 +240,25 @@ for ev = 1:nevents
     ev_osc = zeros(1, nTp);
     ev_osc(tps) = oscillation(v_row, tps);
 
-    % =========================================================
     % SNR can be defined at sources or at sensors
-    % =========================================================
     switch lower(ev_domain)
 
         case 'source'
-            v_ap_rms = rms(aperiodic_vol(v_idx, :));
-            if v_ap_rms == 0
-                v_ap_rms = mean(rms(aperiodic_vol(aperiodic_vol(:,1)~=0, :), 2));
+            % SNR in the reconstructed voxel: RMS of the reconstructed oscillation during the event
+            % relative to the RMS of the reconstructed background (aperiodic + noise) of that voxel
+            if isempty(bf{v_row})
+                bf{v_row} = voxel_background(source, voxIN(v_idx), aperiodicdata_norm, fsample);
+                % Oscillation with the orientation estimated by the beamformer for this voxel
+                % (with a random orientation the reconstructed amplitude depends on chance)
+                lfvx(:, v_idx) = source.forward.grid.leadfield{voxIN(v_idx)} * bf{v_row}.ori;
+            end
+            gain = bf{v_row}.filter * lfvx(:, v_idx) / scale;    % reconstructed amplitude per unit of source amplitude
+            if gain == 0
+                error('sBOSC:Simulation', 'Event %d: the oscillation of voxel %d is not reconstructed by the beamformer.', ev, v_idx);
             end
 
-            % Scale based on SNR at the source
-            scaled_osc = ev_osc * (v_ap_rms * ev_snr);
+            % Scale based on SNR in the reconstructed voxel (ev_osc has unit RMS during the event)
+            scaled_osc = ev_osc * (ev_snr * bf{v_row}.rms / abs(gain));
 
             % Store to project later
             oscillation_source(v_idx, :) = oscillation_source(v_idx, :) + scaled_osc;
@@ -243,10 +267,10 @@ for ev = 1:nevents
             ev_vol = zeros(nVox, nTp);
             ev_vol(v_idx, :) = ev_osc;
 
-            % Project to source just this event
+            % Project to sensors just this event
             proj_ev = lfvx * ev_vol;
 
-            % Channel with max projeciton
+            % Channel with max projection
             [~, chidx] = max(rms(proj_ev(:, tps), 2));
 
             % RMS in this channel
@@ -261,21 +285,23 @@ for ev = 1:nevents
 
             % Store in channel space
             oscillation_channel = oscillation_channel + proj_ev_scaled;
+
+        otherwise
+            error('sBOSC:InvalidInput', 'Event %d: snr_domain must be ''source'' or ''channel''.', ev);
     end
 end
 
 %% 3. Project to sensors
 
 sim_sensors = lfvx * oscillation_source;
-sim_sensors_norm = sim_sensors ./ mean(rms(aperiodicdata, 2), 'omitmissing');
+sim_sensors_norm = sim_sensors ./ scale;
 
 % Sum aperiodic + gaussian + event
 simdata = aperiodicdata_norm + sim_sensors_norm + oscillation_channel;
 
-  %--% Figure: oscillation at source
+  %--% Figure: simulated data at the sensor with the largest oscillation
     if strcmp(figures,'yes')
-        [~, ch] = max(rms(sim_sensors_norm, 2));
-        if ch >1; else, ch=chidx;end
+        [~, ch] = max(rms(sim_sensors_norm + oscillation_channel, 2));
         subplot(428)
         plot(time, simdata(ch,:),'b', 'LineWidth',1)
         title('Project all data to sensors')
@@ -306,15 +332,72 @@ simsignal.sim.apgen_sig = aperiodic_vol(apvox, :);       % their time series (be
 oscvox = find(any(oscillation_source, 2));
 simsignal.sim.osc_vox   = oscvox;                        % oscillatory voxels (source-domain SNR)
 simsignal.sim.osc_sig   = oscillation_source(oscvox, :); % their scaled oscillations
-simsignal.sim.scale     = mean(rms(aperiodicdata, 2), 'omitmissing');   % sensor normalisation
+simsignal.sim.scale     = scale;                         % sensor normalisation
 simsignal.sim.lf_label  = source.forward.grid.label;     % channel order of the rows of lfvx and of the data
 
 end
 
-%% ========================================================================
-%  Get AAL ROIS to generate aperiodic in each ROI
-%  ========================================================================
 
+
+%  Beamformer filter of one voxel and RMS of its reconstructed background
+function bf = voxel_background(source, gridvox, bgdata, fsample)
+% Same forward model and LCMV options as sBOSC_SimulateBeamformer, with the covariance of the
+% background (aperiodic + noise) at the sensors. The RMS is computed at 256 Hz, the sampling
+% rate of the source signal returned by sBOSC_SimulateBeamformer.
+
+forward = source.forward;
+grad = ft_convert_units(forward.grad, forward.vol.unit);
+grid = ft_convert_units(forward.grid, forward.vol.unit);
+grid.inside = false(size(grid.pos, 1), 1);
+grid.inside(gridvox) = true;
+
+cfg            = [];
+cfg.grid       = grid;
+cfg.grad       = grad;
+cfg.vol        = forward.vol;
+cfg.channel    = {'MEG'};
+cfg.normalize  = 'no';
+cfg.reducerank = 2;
+evalc('grid1 = ft_prepare_leadfield(cfg);');
+
+dat = [];
+dat.label   = forward.grid.label;
+dat.fsample = fsample;
+dat.trial   = {bgdata};
+dat.time    = {(1:size(bgdata, 2)) / fsample};
+cfg = [];
+cfg.covariance = 'yes';
+evalc('datacov = ft_timelockanalysis(cfg, dat);');
+
+cfg                   = [];
+cfg.method            = 'lcmv';
+cfg.grad              = grad;
+cfg.headmodel         = forward.vol;
+cfg.grid              = grid1;
+cfg.lcmv.fixedori     = 'yes';
+cfg.lcmv.normalize    = 'no';
+cfg.lcmv.projectnoise = 'yes';
+cfg.lcmv.keepfilter   = 'yes';
+cfg.lcmv.lambda       = '10%';
+cfg.lcmv.reducerank   = 2;
+evalc('inverse = ft_sourceanalysis(cfg, datacov);');
+
+% Filter in the channel order of the data, and dipole orientation
+bf.filter = zeros(1, numel(forward.grid.label));
+[ia, ib] = match_str(forward.grid.label, datacov.label);
+bf.filter(ia) = inverse.avg.filter{gridvox}(ib);
+bf.ori = inverse.avg.ori{gridvox}(:);
+
+% RMS of the reconstructed background at 256 Hz
+bgvox = bf.filter * bgdata;
+if fsample > 256
+    [p, q] = rat(256 / fsample);
+    bgvox = resample(bgvox, p, q);
+end
+bf.rms = rms(bgvox - mean(bgvox));
+end
+
+%  Get AAL ROIS to generate aperiodic in each ROI
 function roi_voxels = get_aal_rois(source, voxIN)
 
 ft_path = fileparts(which('ft_defaults'));

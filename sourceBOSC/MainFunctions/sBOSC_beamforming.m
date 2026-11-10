@@ -9,6 +9,7 @@ function [source_forward, source_inverse, datasource] = sBOSC_beamforming (datac
 % -------------------------------------------------------- %
 
 mri = cfg.mri;
+if ~isfield(cfg, 'figure'), cfg.figure = 'no'; end
 figflag = cfg.figure;
 
 %% 3.1. MRI normalization
@@ -16,7 +17,7 @@ figflag = cfg.figure;
 cfg            = [];
 cfg.nonlinear  = 'no';
 cfg.spmversion = 'spm8';
-mrin           = ft_volumenormalise(cfg, mri);          % do you want to change the anatomical labels for the axes [Y, n]? Y (r,a,s,i)
+mrin           = ft_volumenormalise(cfg, mri);          % if asked to change the anatomical labels of the axes, answer Y (r,a,s,i)
 
 % determine the affine source->template coordinate transformation (from fieldtrip-20180405)
 normtrans = mrin.params.VG.mat * inv(mrin.params.Affine) * inv(mrin.params.VF.mat) * mrin.initial;
@@ -36,7 +37,8 @@ vol        = ft_prepare_headmodel(cfg, segment);    % construct semi-realistic s
 grad  = dataclean.grad;
 
 % Load normalized template grid (10mm)
-load standard_sourcemodel3d10mm % From fieldtrip templates
+ftPath = fileparts(which('ft_defaults'));
+load(fullfile(ftPath, 'template', 'sourcemodel', 'standard_sourcemodel3d10mm.mat')) % From fieldtrip templates
 grid = sourcemodel;
 
 % Adapt the normalized grid to each individual's brain space
@@ -101,7 +103,7 @@ cfg.lcmv.lambda       = '10%';          % the higher the smoother
 cfg.lcmv.reducerank   = 2;
 source                = ft_sourceanalysis(cfg, datacov);
 
-load standard_sourcemodel3d10mm 
+load(fullfile(ftPath, 'template', 'sourcemodel', 'standard_sourcemodel3d10mm.mat'))
 source.avg.ori = {};
 source.avg.mom = {};
 source.avg.noisecov = {};

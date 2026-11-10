@@ -9,7 +9,7 @@ function [powspctm, thshld, frex, fsample] = sBOSC_timefreq(data, aperiodic, cfg
 % It uses fieldtrip ft_freqanalysis to extract the power
 % spectrum of the source_reconstructed data and also of the aperiodic data,
 % using the same parameters. After that it calculates a threshold based on
-% a percent of the aperiodic power for each voxel and frequency, that will
+% a percent of the aperiodic power across voxels and time for each frequency, that will
 % be used later to filter out datasource power spectrum points that do not
 % exceed this value.
 
@@ -22,7 +22,7 @@ function [powspctm, thshld, frex, fsample] = sBOSC_timefreq(data, aperiodic, cfg
 %        cfg.frex        : [vector] Frequencies of interest.
 %
 %        cfg.frex_window : [scalar] Number of cycles to calculate the
-%                          temporal window width. Default 5;
+%                          temporal window width. Default 3;
 %        cfg.apthshld   : [scalar] Percentile of aperiodic power spectrum
 %                          to extract the threshold. Default 95th.
 %        cfg.resamplefs  : [scalar] (Optional) New sampling frequency.
@@ -47,7 +47,7 @@ if nargin < 3; cfg = []; end
 if ~isfield(cfg, 'frex')
     error('sBOSC:MissingConfig', 'cfg.frex (frequencies of interest) must be provided.');
 end
-if ~isfield(cfg, 'frex_window'), frex_window = 5; else; frex_window = cfg.frex_window; end
+if ~isfield(cfg, 'frex_window'), frex_window = 3; else; frex_window = cfg.frex_window; end
 if ~isfield(cfg, 'apthshld'), apthshld = 95; else; apthshld = cfg.apthshld; end
 if ~isfield(cfg, 'resamplefs'), resamplefs = []; else; resamplefs = cfg.resamplefs; end
 
@@ -111,7 +111,7 @@ for fx = 1:nFrex
     freqaperiodic  = ft_freqanalysis(cfg, aperiodic);
     powspctmaperiodic = single(freqaperiodic.powspctrm);
 
-    % Compute the 95% percentile to obtain threshold
+    % Compute the percentile to obtain the threshold
     thshld(fx) = prctile(powspctmaperiodic(:), apthshld);
     clear freqaperiodic powspctmaperiodic
 end

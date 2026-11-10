@@ -51,7 +51,6 @@ function x = f_alpha_gaussian ( n, q_d, alpha )
 %
 %    real X(N), the computed discrete noise vector.
 %
-  rng ( 'shuffle' );
 %
 %  Set the standard deviation of the white noise.
 %

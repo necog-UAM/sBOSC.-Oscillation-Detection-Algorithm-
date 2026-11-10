@@ -71,27 +71,26 @@ for vx = 1:length(Nsources) % Sources
                     %% Step 3: Aperiodic
                     cfg = [];
                     cfg.datatype   = 'continuous';
-                    cfg.windowlength = 3;
                 evalc('sim_aperiodic = sBOSC_aperiodic(simsignal_source, cfg)');
                     %% Step 4: Powspctm and threshold
                     cfg = [];
                     cfg.frex = exp(0.6:0.1:3.7);
+                    cfg.frex_window = 3;
                     cfg.apthshld = 95;
                 evalc('[powspctm, thshld, frex, fsample] = sBOSC_timefreq(simsignal_source, sim_aperiodic, cfg)');
                     %% Step 5: Spatial peaks
-                    cfg = [];
-                evalc('[spatialpks, localpks] = sBOSC_spatialpeaks(powspctm, thshld, cfg)');
+                evalc('[spatialpks, localpks] = sBOSC_spatialpeaks(powspctm, thshld)');
                     %% Step 6: Construct episodes
                     cfg = [];
                     cfg.frex = frex;
                     cfg.fsample = fsample;
-                    cfg.min_cycles = 1;
-                evalc('[episodes, episocc] = sBOSC_episodes(spatialpks, powspctm, cfg)');
+                evalc('[episodes, episocc] = sBOSC_episodes(spatialpks, powspctm, thshld, cfg)');
                     %% Step 7: Connect episodes
                     cfg = [];
                     cfg.fsample = fsample;
                     cfg.frex = frex;
                     cfg.time = size(spatialpks,4);
+                    cfg.frex_window = 3;
                 evalc('[conepis, conepisocc] = sBOSC_connect_episodes(cfg, episodes)');
                     %% Step 8: Evaluate results
                 model = sBOSC_Stats(conepisocc, simsignal_source, powspctm, fsample, frex, 0);

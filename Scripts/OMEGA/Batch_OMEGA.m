@@ -107,7 +107,6 @@ for s = 1:Nsub
     load([p.data '\sub-' subs{s} '\ses-' sess{s} '\datasource_3423.mat'])
         cfg = [];
         cfg.datatype   = 'continuous';
-        cfg.windowlength = 20;
     evalc('aperiodic = sBOSC_aperiodic(datasource, cfg)');
     
     % Save
@@ -117,7 +116,9 @@ for s = 1:Nsub
 %% ----------- 4. Power-spectrum and power threshold ---------------- %
         cfg = [];
         cfg.frex = exp(0.6:0.1:3.7);
+        cfg.frex_window = 3;
         cfg.apthshld = 95;
+        cfg.resamplefs = 128;
     evalc('[powspctm, thshld, frex, fsample] = sBOSC_timefreq(datasource, aperiodic, cfg)');
     
     % Save
@@ -130,17 +131,31 @@ for s = 1:Nsub
         cfg = [];
         cfg.frex = frex;
         cfg.fsample = fsample;
-        cfg.min_cycles = 1;
-    evalc('[episodes, episocc] = sBOSC_episodes(spatialpks, powspctm, cfg)');
+    evalc('[episodes, episocc] = sBOSC_episodes(spatialpks, powspctm, thshld, cfg)');
            
 %% ----------- 7. Connect episodes ---------------- %
         cfg = [];
         cfg.fsample = fsample;
         cfg.frex = frex;
         cfg.time = size(spatialpks,4);
+        cfg.frex_window = 3;
+        cfg.min_cycles = 1;     % episodes of 1 cycle or more are saved; keep dur_cyc >= 3 when analysing them
     evalc('[conepisodes, conepisocc] = sBOSC_connect_episodes(cfg, episodes)');
+    clear powspctm spatialpks localpks episodes episocc conepisocc   % memory for the control
 
-    % Save (reduced size)
+%% ----------- 8. Proportion of false episodes (FDR) ---------------- %
+        cfg = [];
+        cfg.frex = exp(0.6:0.1:3.7);        % same as in section 4
+        cfg.frex_window = 3;
+        cfg.resamplefs = 128;
+        cfg.fdr = 0.05;
+        cfg.control_length = 'all';
+    rng(s)                                  % reproducible control
+    evalc('[conepisodes, cut] = sBOSC_fdr(cfg, conepisodes, datasource, aperiodic, thshld)');
+    save([p.data '\sub-' subs{s} '\ses-' sess{s} '\fdr_cut.mat'], 'cut');
+
+    % Save (reduced size). Each episode has .fdr
+
     mkdir([p.data '\sub-' subs{s} '\ses-' sess{s} '\episodes'])
     cd([p.data '\sub-' subs{s} '\ses-' sess{s} '\episodes'])
     for vin = 1:size(conepisodes,2)

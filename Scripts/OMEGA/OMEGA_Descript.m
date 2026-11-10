@@ -50,6 +50,8 @@ anyvoxosc = zeros(Nsub,1); % If any voxel and freq is oscillating
 anyfreqosc = zeros(Nsub,Nvoxin); % If any freq and for each voxel
 fb_osc = zeros(Nsub,Nvoxin, 5); % for each voxel and freqband
 freq_osc = zeros(Nsub,Nvoxin, length(frex)-2); % for each freq
+freq_osc_time_secs   = zeros(Nsub,Nvoxin, length(frex)-2); % oscillatory time (s) for each freq
+freq_osc_time_cycles = zeros(Nsub,Nvoxin, length(frex)-2); % oscillatory time (cycles) for each freq
 overlap_subjects =  zeros(Nsub,Nvoxin,length(freqnames),length(freqnames));
 
 %%
@@ -61,6 +63,7 @@ for s=1:Nsub
     episodes = false(Nvoxin,Nfrex,Ntp);
     for vx = 1:Nvoxin
             load([p.data '\sub-' subs{s} '\ses-' sess{s} '\episodes\epis_v' num2str(vx) '.mat'])
+        if ~isempty(epis), epis = epis([epis.dur_cyc] >= 3); end   % episodes are saved from 1 cycle: keep 3 cycles or more
 
         for ep = 1:length(epis)
             fm = epis(ep).freq;
@@ -94,12 +97,13 @@ for s=1:Nsub
              end
 
          % Oscillation for each freq
-        freq_osc(s,:,:) = sum(episodes,3) ./  size(episodes,3) * 100; % 
+        freq_osc(s,:,:) = sum(episodes,3) ./  size(episodes,3) * 100; %
+        freq_osc_time_secs(s,:,:)   = sum(episodes,3) ./ srate;
+        freq_osc_time_cycles(s,:,:) = squeeze(freq_osc_time_secs(s,:,:)) .* frex(1:30);
 
         % Overlaps
         overlap_voxels = zeros(Nvoxin, length(freqnames), length(freqnames));
         ct = 1;
-        ct2 = 1;
         for fb = 1:length(freqnames)
             if fb==length(freqnames) % last frequency
                 ct=0;
@@ -108,6 +112,7 @@ for s=1:Nsub
             fbidx = dsearchn(frex',fband');
             freq_node = squeeze(sum(episodes(:,fbidx(1):fbidx(2)-ct,:),2)>0);
 
+            ct2 = 1;
             for fb2 = 1:length(freqnames)
                 if fb2==length(freqnames) % last frequency
                     ct2=0;
@@ -126,5 +131,5 @@ for s=1:Nsub
 
 end
 
-save([p.data '\oscillatory_results'], 'anyvoxosc', 'anyfreqosc', 'fb_osc', 'freq_osc', 'overlap_subjects')
+save([p.data '\oscillatory_results'], 'anyvoxosc', 'anyfreqosc', 'fb_osc', 'freq_osc', 'freq_osc_time_secs', 'freq_osc_time_cycles', 'overlap_subjects')
 
