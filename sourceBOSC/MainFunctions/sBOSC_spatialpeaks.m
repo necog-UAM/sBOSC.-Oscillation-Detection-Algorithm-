@@ -5,8 +5,9 @@ function  [spatialpks, localpks] = sBOSC_spatialpeaks(powspctm, thshld)
 % previously computed aperiodic percentile and find spatial maxima in the 3D brain volume.
 %
 % Description:
-% Keeps only peaks which: exceed the aperiodic threshold, are local 
-% maxima in the time-frequency domain, and are spatial maxima in the brain.
+% Keeps only peaks which: exceed the aperiodic threshold, are local
+% maxima in the time-frequency domain, and are spatial maxima in the brain
+% (higher than all their neighbours within 1.5 cm, i.e., 19 voxels including itself).
 %
 % Input Arguments:
 % - powspctm : [4D matrix] Power spectrum [nTrials x nVox x nFrex x nTp].
@@ -32,20 +33,15 @@ connmat   = pdist2(positions, positions) <= distance;
 maxconn   = max(sum(connmat));
 valid_vox = find(sum(connmat, 2) == maxconn);
 
-% Adjust positions
-positions_allvox = source.pos - min(source.pos) + 1;
-xx = positions_allvox(inside, 1)';
-yy = positions_allvox(inside, 2)';
-zz = positions_allvox(inside, 3)';
-dim = source.dim;
-ind_voxels = sub2ind(dim, xx, yy, zz);
-
-% 3D coordinates
-[vx_all, vy_all, vz_all] = ind2sub(dim, ind_voxels);
-
-% Nearest voxel of every point of the 3D grid (computed once; min keeps the first one on ties)
-[gx, gy, gz] = ind2sub(dim, (1:prod(dim))');
-[~, nearest_of] = min((gx - vx_all).^2 + (gy - vy_all).^2 + (gz - vz_all).^2, [], 2);
+% Neighbours of each voxel (within distance, the voxel itself excluded), as indices.
+% Voxels with fewer neighbours (border, never in valid_vox) are padded with themselves.
+nnb = maxconn - 1;
+nbr = zeros(nVox, nnb);
+for v = 1:nVox
+    n = find(connmat(:, v));
+    n(n == v) = [];
+    nbr(v, :) = [n; repmat(v, nnb - numel(n), 1)];
+end
 
 % initialize
 spatialpks = false(nTrials, nVox, nFrex, nTp);
@@ -70,27 +66,21 @@ for trl = 1:nTrials
     lp = lp & (pow_trl >= thshld_3d);
     localpks(trl, :, :, :) = reshape(lp, [1, nVox, nFrex, nTp]);
 
-    %% Select only tf points with spatial maxima
+    %% Select only tf points with spatial maxima (maximum among the 19 neighbours)
     sp = false(nVox, nFrex, nTp);
     for f0 = 1:nFrex
         anypeak = reshape(lp(:, f0, :), [nVox, nTp]);
         if ~any(anypeak(:)), continue; end
         t_filt = find(any(anypeak, 1));
-        pow_f0 = reshape(pow_trl(:, f0, t_filt), [nVox, length(t_filt)]);
-
-        % Interpolate to 3D grid
-        pow_f0_mask = pow_f0 .* anypeak(:, t_filt);
-        dinterp       = pow_f0_mask' * source.dtempl;
-
-        % 3D local maxima of each time point, assigned to the nearest voxel
         for i1 = 1:chunk:numel(t_filt)
-            ii    = i1:min(i1 + chunk - 1, numel(t_filt));
-            [~, ~, locmx] = findlocalmax(reshape(dinterp(ii, :)', [dim, numel(ii)]), 3, [], 'locmx');   % several volumes at once
-            [p, k] = find(reshape(locmx, prod(dim), []));
-            v  = reshape(nearest_of(p), [], 1);
-            t0 = reshape(t_filt(ii(k)), [], 1);
-            ok = anypeak(sub2ind([nVox, nTp], v, t0));
-            sp(sub2ind([nVox, nFrex, nTp], v(ok), repmat(f0, nnz(ok), 1), t0(ok))) = true;
+            tt    = t_filt(i1:min(i1 + chunk - 1, numel(t_filt)));
+            pk_tt = anypeak(:, tt);
+            pw    = reshape(pow_trl(:, f0, tt), [nVox, numel(tt)]) .* pk_tt;   % power only at frequency peaks
+            nbmax = zeros(size(pw), 'like', pw);
+            for k = 1:nnb
+                nbmax = max(nbmax, pw(nbr(:, k), :));      % highest power among the neighbours
+            end
+            sp(:, f0, tt) = reshape(pk_tt & pw > nbmax, [nVox, 1, numel(tt)]);
         end
     end
     spatialpks(trl, :, :, :) = reshape(sp, [1, nVox, nFrex, nTp]);
