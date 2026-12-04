@@ -98,10 +98,24 @@ cfg.grid              = source_forward.grid;
 cfg.lcmv.fixedori     = 'yes';
 cfg.lcmv.normalize    = 'no';
 cfg.lcmv.projectnoise = 'yes'; 
-cfg.lcmv.keepfilter   = 'yes';          % important: save filters to use them later
+cfg.lcmv.keepfilter   = 'yes';          %save filters to use them later
 cfg.lcmv.lambda       = '10%';          % the higher the smoother
 cfg.lcmv.reducerank   = 2;
 source                = ft_sourceanalysis(cfg, datacov);
+
+% Resolution matrix R(v,j) = filter_v * leadfield_j: how much of a source at voxel j appears in
+% the reconstructed signal of voxel v. Column j = point-spread function (PSF) of j; row v =
+% cross-talk function (CTF) of v. Used by sBOSC_spatialpeaks to remove beamformer leakage.
+vin = find(source.inside);
+[ic, il] = match_str(source.avg.label, grid2.label);
+W = cat(1, source.avg.filter{vin});
+W = W(:, ic);
+L = zeros(numel(il), numel(vin));
+for j = 1:numel(vin)
+    L(:, j) = grid2.leadfield{vin(j)}(il, :) * source.avg.ori{vin(j)}(:);
+end
+source.resolution = single(W * L);
+clear W L vin ic il
 
 load(fullfile(ftPath, 'template', 'sourcemodel', 'standard_sourcemodel3d10mm.mat'))
 source.avg.ori = {};

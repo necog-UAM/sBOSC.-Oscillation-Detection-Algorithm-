@@ -43,6 +43,7 @@ for s = 1:Nsub
     task = [tasks{1} '11'];
     cd([p.raw sub '\MEG'])
     datas = {};
+    Rs    = {};
     if exist(tasks{1})==7
         mri = ft_read_mri([p.raw sub '\MEG\anatomy\T1w_acpc_dc_restore.nii']);        
         fid  = fopen([p.raw sub '\MEG\anatomy\' num2str(sub) '_MEG_anatomy_transform.txt']);        % coregistration: load transformation matrix from HCP database
@@ -104,6 +105,7 @@ for s = 1:Nsub
                 [source_forward, source_inverse, datasource] = sBOSC_beamforming(datacond, cfg);   % do you want to change the anatomical labels for the axes [Y, n]? Y (r,a,s,i)
                 
                 datas{ct}{ses} = datasource;
+                Rs{ct}{ses}    = source_inverse.resolution;   % resolution matrix of this session
                 ct = ct + 1;
             end
         end      % session end
@@ -123,6 +125,10 @@ for s = 1:Nsub
 
             % Save
             save([p.data sub '\'  task '\datasource_' condit_label{cond} '.mat'], 'datasource');
+
+            % Resolution matrix for sBOSC_spatialpeaks
+            resolution = (Rs{cond}{sessions(1)} + Rs{cond}{sessions(2)}) / 2;
+            save([p.data sub '\'  task '\resolution_' condit_label{cond} '.mat'], 'resolution');
         end
     end
 end
@@ -166,16 +172,23 @@ for s = 1:Nsub
                 cfg.frex_window = 3;
                 cfg.apthshld = 95;
                 cfg.resamplefs = 128;
-            evalc('[powspctm, thshld, frex, fsample] = sBOSC_timefreq(datasource, aperiodic, cfg)');
+            evalc('[fourierspctrm, thshld, frex, fsample] = sBOSC_timefreq(datasource, aperiodic, cfg)');
 
 %% ----------- 5. Compute local and spatial peaks ---------------- %
-            evalc('[spatialpks, localpks] = sBOSC_spatialpeaks(powspctm, thshld)');
+            load([p.data sub '\'  task '\resolution_' condit_label{cond} '.mat'])  
+                cfg = [];
+                cfg.resolution  = resolution;                 
+                cfg.sigma       = aperiodic.sigma;            
+                cfg.frex        = frex;
+                cfg.fsample     = fsample;
+                cfg.frex_window = 3;                         
+            evalc('[spatialpks, localpks, fourierspctrm] = sBOSC_spatialpeaks(fourierspctrm, thshld, cfg)');
 
 %% ----------- 6. Construct episodes ---------------- %
                 cfg = [];
                 cfg.frex = frex;
                 cfg.fsample = fsample;
-            evalc('[episodes, episocc] = sBOSC_episodes(spatialpks, powspctm, thshld, cfg)');
+            evalc('[episodes, episocc] = sBOSC_episodes(spatialpks, fourierspctrm, thshld, cfg)');
 
 %% ----------- 7. Connect episodes ---------------- %
                 cfg = [];
@@ -183,22 +196,24 @@ for s = 1:Nsub
                 cfg.frex = frex;
                 cfg.time = size(spatialpks,4);
                 cfg.frex_window = 3;
-                cfg.min_cycles = 1;     % episodes of 1 cycle or more are saved; the Evaluate section keeps dur_cyc >= 3
+                cfg.min_cycles = 3;     % same value in section 8
             evalc('[conepis, conepisocc] = sBOSC_connect_episodes(cfg, episodes)');
-            clear powspctm spatialpks localpks episodes episocc conepisocc   % memory for the control
+            clear fourierspctrm spatialpks localpks episodes episocc conepisocc   
 
 %% ----------- 8. Proportion of false episodes (FDR) ---------------- %
                 cfg = [];
-                cfg.frex = exp(0.6:0.1:3.7);        % same as in section 4
+                cfg.frex = exp(0.6:0.1:3.7); 
                 cfg.frex_window = 3;
                 cfg.resamplefs = 128;
                 cfg.fdr = 0.05;
                 cfg.control_length = 'all';
-            rng(s * 10 + cond)                      % reproducible control
+                cfg.resolution = resolution;   
+                cfg.min_cycles = 3;              
+            rng(s * 10 + cond)      
             evalc('[conepis, cut] = sBOSC_fdr(cfg, conepis, datasource, aperiodic, thshld)');
             save(fullfile(p.data, sub, task, ['fdr_cut_' condit_label{cond} '.mat']), 'cut');
 
-            % Save one file per voxel (read in the Evaluate section). Each episode has .fdr
+            % Save one file per voxel
             epis_path = fullfile(p.data, sub, task, 'conepis', condit_label{cond});
             mkdir(epis_path)
             for v = 1:size(conepis,2)
@@ -231,7 +246,6 @@ for cond = 1:length(condit_label)
     it = 0;
     %% Loop
     for s = 1:Nsub
-        s
         sub = deblank(subs(s,:));
         if ismember(sub, excluded), continue; end
         task = [tasks{1} '11'];
@@ -260,7 +274,7 @@ for cond = 1:length(condit_label)
             subepis = cell(nTrials, nVox);
             for v = 1:nVox
                 load(fullfile(epis_path, ['epis_v' num2str(v) '.mat']), 'epis');
-                for trl = 1:numel(epis)     % episodes are saved from 1 cycle: keep 3 cycles or more
+                for trl = 1:numel(epis)    
                     if ~isempty(epis{trl}), epis{trl} = epis{trl}([epis{trl}.dur_cyc] >= 3); end
                 end
                 subepis(:,v) = epis;
@@ -344,7 +358,6 @@ group_diff_pow = zeros(Nsub, nVox, 'single');
 group_diff_cycles = zeros(Nsub, nVox, 'single');
 
 for s = 1:Nsub
-    s
     % Number of cycles to seconds
     frex_3d = reshape(frex, 1, 1, []);
     trial_durcyc_pre_Right{s} = trial_durcyc_pre_Right{s}  ./ repmat(frex_3d, [size(trial_durcyc_pre_Right{s},1), nVox, 1]);
@@ -456,15 +469,14 @@ t_cycles_result(~sig_mask_cycles) = 0;
 
 alphaband = 16:21;
 betaband = 24:29;
-fband = betaband
+fband = betaband;
 
 sBOSC_nii(mean(t_pow_result(:,fband),2), ['ttest_power_beta']);
 sBOSC_nii(mean(t_cycles_result(:,fband),2), ['ttest_cycles_beta']);
 
 cfg = [];
-cfg.colmap = slanCM('vik');      % slanCM colormaps (MATLAB File Exchange)
-cfg.colim = [-10 10]
-% cfg.interpmethod = 'linear'
+cfg.colmap = slanCM('vik'); 
+cfg.colim = [-10 10];
 sBOSC_sourcefig(sum(t_pow_result(:,fband),2), cfg)
 
 [valmax, voxmax] = max(t_pow_result(:,fband));
@@ -496,7 +508,7 @@ hold on;
 p2 = plot(frex, mean_pre_powL(voxmax(idxmax),:), 'Color', [0.8500 0.3250 0.0980], 'LineWidth', 2.5);
 ax = gca;
 ax.FontSize = 12;
-ax.FontName = 'Arial'
+ax.FontName = 'Arial';
 ax.LineWidth = 1.2;
 ax.TickDir = 'out';
 ax.Box = 'off';

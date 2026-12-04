@@ -14,12 +14,13 @@ function [connected_episodes, conepisocc] = sBOSC_connect_episodes(cfg, epis)
 %       cfg.time    : [scalar] Total number of time points per trial.
 %       cfg.frex_window : [scalar] (Optional) Number of cycles used in sBOSC_timefreq
 %                          Used to correct temporal smearing. Must match the value
-%                          used in sBOSC_timefreq. Default: 3.
+%                          used in sBOSC_timefreq.
 %                          The correction of each episode depends on its peak_ratio,
 %                          from the rise of the Hanning window. Empty: no correction.
-%       cfg.min_cycles   : [scalar] (Optional) Minimum episode duration in 
-%                          cycles. Episodes shorter than this threshold are discarded. 
-%                          Default: 3.
+%                          (Default: 3)
+%       cfg.min_cycles   : [scalar] (Optional) Minimum episode duration in
+%                          cycles. Episodes shorter than this threshold are discarded.
+%                          (Default: 3)
 % - epis : [cell array] {nTrials, nVox} array of structs containing
 %                       descriptives (freq, dur_sec, dur_cyc, timeps, power, peak_ratio)
 %                       for each original episode.
@@ -141,7 +142,7 @@ for v = 1:nVox
             L        = frex_window * max(-interp1(c, x, 1/sqrt(q)), 0);   % leak per side (cycles)
             T_trim   = round(L / f_ep * fsample);
             tps      = E(ep).timeps;
-            tps_trim = tps(tps > tps(1) + T_trim & tps < tps(end) - T_trim);
+            tps_trim = tps(tps >= tps(1) + T_trim & tps <= tps(end) - T_trim);
             if isempty(tps_trim)
                 keep(ep) = false;
             else

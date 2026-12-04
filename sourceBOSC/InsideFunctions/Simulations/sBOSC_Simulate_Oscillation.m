@@ -1,5 +1,10 @@
-function [oscillation, event_memory] = sBOSC_Simulate_Oscillation(cfg)
+function [oscillation, event_memory, event_wave] = sBOSC_Simulate_Oscillation(cfg)
 %% sBOSC_simulate_oscillation
+% oscillation  : [nVox x nSamples] sum of the events of each voxel (unique voxels, 'stable')
+% event_memory : {1 x nEvents} [first last] sample of each event (empty if it was not placed)
+% event_wave   : {1 x nEvents} waveform of each event alone, from first to last sample. Events
+%                of the same voxel that coexist overlap in oscillation; use event_wave to scale
+%                each event on its own
 
 % Get cfg input
 time = cfg.sim.length;
@@ -12,6 +17,7 @@ nVox = length(unique_vox);
 simsignal    = zeros(nVox, nTp);
 occupancy    = false(nVox, nTp);
 event_memory = cell(1, length(cfg.events));
+event_wave   = cell(1, length(cfg.events));
 
 %% Event loop
 for ev = 1:length(cfg.events)
@@ -122,7 +128,8 @@ for ev = 1:length(cfg.events)
     taper = tukeywin(npnts, taper_ratio)';
     final_wave = wave .* taper;
     final_wave = (final_wave ./ rms(final_wave));
-    
+    event_wave{ev} = final_wave;
+
     % Sum signals in case of coexistence
     simsignal(vidx, start_idx:end_idx) = simsignal(vidx, start_idx:end_idx) + final_wave;
     

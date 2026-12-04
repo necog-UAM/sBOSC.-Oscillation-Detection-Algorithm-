@@ -67,7 +67,7 @@ for vx = 1:length(Nsources) % Sources
                 simsignal = sBOSC_SimulateSignalSource(cfg);
 
                     %% Step 2: Source-reconstruction
-                evalc('simsignal_source = sBOSC_SimulateBeamformer(simsignal)');
+                evalc('simsignal_source = sBOSC_SimulateBeamformer(simsignal, struct(''resamplefs'', 256))');
                     %% Step 3: Aperiodic
                     cfg = [];
                     cfg.datatype   = 'continuous';
@@ -77,14 +77,20 @@ for vx = 1:length(Nsources) % Sources
                     cfg.frex = exp(0.6:0.1:3.7);
                     cfg.frex_window = 3;
                     cfg.apthshld = 95;
-                evalc('[powspctm, thshld, frex, fsample] = sBOSC_timefreq(simsignal_source, sim_aperiodic, cfg)');
+                evalc('[fourierspctrm, thshld, frex, fsample] = sBOSC_timefreq(simsignal_source, sim_aperiodic, cfg)');
                     %% Step 5: Spatial peaks
-                evalc('[spatialpks, localpks] = sBOSC_spatialpeaks(powspctm, thshld)');
+                    cfg = [];
+                    cfg.resolution  = simsignal_source.resolution;  % from sBOSC_SimulateBeamformer
+                    cfg.sigma       = sim_aperiodic.sigma;          % from sBOSC_aperiodic
+                    cfg.frex        = frex;
+                    cfg.fsample     = fsample;
+                    cfg.frex_window = 3;                            % the same as in sBOSC_timefreq
+                evalc('[spatialpks, localpks, fourierspctrm] = sBOSC_spatialpeaks(fourierspctrm, thshld, cfg)');
                     %% Step 6: Construct episodes
                     cfg = [];
                     cfg.frex = frex;
                     cfg.fsample = fsample;
-                evalc('[episodes, episocc] = sBOSC_episodes(spatialpks, powspctm, thshld, cfg)');
+                evalc('[episodes, episocc] = sBOSC_episodes(spatialpks, fourierspctrm, thshld, cfg)');
                     %% Step 7: Connect episodes
                     cfg = [];
                     cfg.fsample = fsample;
@@ -93,7 +99,7 @@ for vx = 1:length(Nsources) % Sources
                     cfg.frex_window = 3;
                 evalc('[conepis, conepisocc] = sBOSC_connect_episodes(cfg, episodes)');
                     %% Step 8: Evaluate results
-                model = sBOSC_Stats(conepisocc, simsignal_source, powspctm, fsample, frex, 0);
+                model = sBOSC_Stats(conepisocc, simsignal, fourierspctrm, fsample, frex);
 
                     % Save model performance
                     save(['model_sbosc' num2str(vx), num2str(fx), num2str(cx), num2str(snr)], 'model');
